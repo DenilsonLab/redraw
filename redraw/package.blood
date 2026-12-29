@@ -1,0 +1,6 @@
+/// A tiny 2D software renderer: writes RGBA pixels into a buffer.
+Package {
+    name: "redraw"
+    version: "0.1.0"
+    caps: []
+}

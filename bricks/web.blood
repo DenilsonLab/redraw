@@ -1,0 +1,14 @@
+/// Functions called by the web page.
+namespace bricks.web
+
+@export("bricks_reset")
+pub fn reset(mut s: bricks.State) { s = bricks.fresh() }
+
+@export("bricks_frame")
+pub fn frame(mut s: bricks.State, mut px: [u32], dir: i32, fire: i32, steps: u32) {
+    for i: u32 in 0..steps { bricks.step(mut s, dir, fire != 0 && i == 0) }
+    bricks.draw(s, mut px)
+}
+
+@export("bricks_phase")
+pub fn phase(s: bricks.State) -> u32 { s.phase }

@@ -1,0 +1,26 @@
+namespace bricks
+
+test "a player that follows the ball clears every brick" {
+    let s = fresh()
+    step(mut s, 0, true)
+    let n: u64 = 0
+    while s.phase == 1 && n < 200000 {
+        // Shift the aim every so often to vary the bounce angle.
+        let aim = s.x + ((n / 97) % 5).to_f32() * 9.0 - 18.0
+        let dir: i32 = if aim > s.paddle + 2.0 { 1 } else if aim < s.paddle - 2.0 { -1 } else { 0 }
+        step(mut s, dir, false)
+        n += 1
+    }
+    assert s.phase == 3
+    assert s.score == 400
+}
+
+test "an idle corner paddle loses, then the game restarts" {
+    let s = fresh()
+    for i: u64 in 0..20000 {
+        if s.phase != 2 { step(mut s, -1, true) }
+    }
+    assert s.phase == 2 && s.lives == 0
+    step(mut s, 0, true)
+    assert s == fresh()
+}

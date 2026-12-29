@@ -1,0 +1,30 @@
+namespace redraw
+
+fn count(px: [u32], c: u32) -> u64 {
+    let n: u64 = 0
+    for i: u64 in 0..px.len { if px[i] == c { n += 1 } }
+    n
+}
+
+test "a rectangle is clipped at the edges" {
+    let px: Vec<u32> = Vec.filled(100, 0u32)
+    let s = Size { w: 10, h: 10 }
+    rect(mut px, s, -2, -2, 5, 5, 7)
+    assert count(px, 7) == 9
+    rect(mut px, s, 8, 8, 50, 50, 9)
+    assert count(px, 9) == 4
+}
+
+test "a line includes both endpoints" {
+    let px: Vec<u32> = Vec.filled(100, 0u32)
+    let s = Size { w: 10, h: 10 }
+    line(mut px, s, 9, 7, 0, 0, 5)
+    assert px[0] == 5 && px[79] == 5
+    assert count(px, 5) == 10
+}
+
+test "a circle may extend past the canvas" {
+    let px: Vec<u32> = Vec.filled(100, 0u32)
+    circle(mut px, Size { w: 10, h: 10 }, 0, 0, 3, 4)
+    assert px[0] == 4 && px[99] == 0
+}

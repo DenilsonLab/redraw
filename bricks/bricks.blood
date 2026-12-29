@@ -1,0 +1,107 @@
+namespace bricks
+
+pub const W: i64 = 320
+pub const H: i64 = 240
+const COLS: i64 = 8
+const ROWS: i64 = 5
+const BRICK_W: i64 = 40
+const BRICK_H: i64 = 12
+const BRICK_TOP: i64 = 32
+const PADDLE_W: f32 = 52.0
+const PADDLE_Y: f32 = 222.0
+const R: f32 = 4.0
+const ALL: u64 = 0xff_ffff_ffff
+
+/// `phase`: 0 ready, 1 playing, 2 lost, 3 won.
+@repr(C) @derive(Copy, Eq, Show)
+pub struct State {
+    bricks: u64
+    x: f32
+    y: f32
+    vx: f32
+    vy: f32
+    paddle: f32
+    score: u32
+    lives: u32
+    phase: u32
+}
+
+pub fn fresh() -> State {
+    State { bricks: ALL, x: 160.0, y: 217.0, vx: 1.6, vy: -2.4, paddle: 160.0, score: 0, lives: 3, phase: 0 }
+}
+
+/// Advances one fixed 1/60 s step. `dir` is -1, 0 or 1.
+pub fn step(mut s: State, dir: i32, fire: bool) {
+    let half = PADDLE_W / 2.0
+    s.paddle = std.num.min(std.num.max(s.paddle + dir.to_f32() * 4.0, half), W.to_f32() - half)
+    if s.phase != 1 {
+        if s.phase == 0 { s.x = s.paddle; s.y = PADDLE_Y - R - 1.0 }
+        if fire {
+            if s.phase >= 2 { s = fresh() } else { s.phase = 1 }
+        }
+        return
+    }
+    s.x += s.vx
+    s.y += s.vy
+    if s.x < R { s.x = R; s.vx = 0.0 - s.vx }
+    if s.x > W.to_f32() - R { s.x = W.to_f32() - R; s.vx = 0.0 - s.vx }
+    if s.y < R { s.y = R; s.vy = 0.0 - s.vy }
+
+    // Paddle: the bounce angle depends on where the ball lands.
+    let off = s.x - s.paddle
+    if s.vy > 0.0 && s.y + R >= PADDLE_Y && s.y < PADDLE_Y + 6.0 && off >= 0.0 - half - R && off <= half + R {
+        s.y = PADDLE_Y - R
+        s.vy = 0.0 - s.vy
+        s.vx = off / half * 2.6
+    }
+
+    // Bricks: the grid gives the only candidate directly, with no need to scan them all.
+    let cx = s.x.to_i64() / BRICK_W
+    let ty = s.y.to_i64() - BRICK_TOP
+    if ty >= 0 && ty < ROWS * BRICK_H && cx >= 0 && cx < COLS {
+        let bit = 1u64 << (ty / BRICK_H * COLS + cx).to_u32()
+        if (s.bricks & bit) != 0 {
+            s.bricks = s.bricks & (ALL ^ bit)
+            s.vy = 0.0 - s.vy
+            s.score += 10
+            if s.bricks == 0 { s.phase = 3 }
+        }
+    }
+
+    if s.y > H.to_f32() + R {
+        s.lives -= 1
+        s.phase = if s.lives == 0 { 2 } else { 0 }
+        s.vx = 1.6
+        s.vy = -2.4
+    }
+}
+
+fn row_color(row: i64) -> u32 {
+    match row {
+        0 => redraw.rgb(232, 72, 85),
+        1 => redraw.rgb(244, 140, 66),
+        2 => redraw.rgb(249, 200, 70),
+        3 => redraw.rgb(80, 190, 130),
+        _ => redraw.rgb(70, 140, 230),
+    }
+}
+
+pub fn draw(s: State, mut px: [u32]) {
+    let size = redraw.Size { w: W, h: H }
+    let ink = redraw.rgb(238, 240, 245)
+    redraw.clear(mut px, redraw.rgb(16, 19, 30))
+    for row: i64 in 0..ROWS {
+        for col: i64 in 0..COLS {
+            if ((s.bricks >> (row * COLS + col).to_u32()) & 1) == 1 {
+                redraw.rect(mut px, size, col * BRICK_W + 1, BRICK_TOP + row * BRICK_H + 1, BRICK_W - 2, BRICK_H - 2, row_color(row))
+            }
+        }
+    }
+    redraw.line(mut px, size, 0, 22, W - 1, 22, redraw.rgb(60, 66, 88))
+    redraw.number(mut px, size, W - 6, 6, 2, s.score, ink)
+    for i: i64 in 0..s.lives.to_i64() {
+        redraw.circle(mut px, size, 10 + i * 12, 11, 3, row_color(0))
+    }
+    redraw.rect(mut px, size, (s.paddle - PADDLE_W / 2.0).to_i64(), PADDLE_Y.to_i64(), PADDLE_W.to_i64(), 6, ink)
+    redraw.circle(mut px, size, s.x.to_i64(), s.y.to_i64(), R.to_i64(), redraw.rgb(255, 255, 255))
+}

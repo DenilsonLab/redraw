@@ -1,0 +1,95 @@
+namespace redraw
+
+/// Canvas size. Pixels are passed separately: `px.len` must be at least `w * h`.
+@derive(Copy, Eq, Show)
+pub struct Size { w: i64, h: i64 }
+
+/// Opaque color, in the byte order the browser's ImageData expects (R, G, B, A).
+pub fn rgb(r: u32, g: u32, b: u32) -> u32 {
+    0xff000000u32 | ((b & 255) << 16) | ((g & 255) << 8) | (r & 255)
+}
+
+pub fn clear(mut px: [u32], color: u32) {
+    for i: u64 in 0..px.len { px[i] = color }
+}
+
+/// Sets one pixel. Does nothing outside the canvas.
+pub fn pixel(mut px: [u32], s: Size, x: i64, y: i64, color: u32) {
+    if x >= 0 && y >= 0 && x < s.w && y < s.h {
+        px[(y * s.w + x).to_u64()] = color
+    }
+}
+
+/// Filled rectangle, clipped to the canvas.
+pub fn rect(mut px: [u32], s: Size, x: i64, y: i64, w: i64, h: i64, color: u32) {
+    let x0 = std.num.max(x, 0i64)
+    let y0 = std.num.max(y, 0i64)
+    let x1 = std.num.min(x + w, s.w)
+    let y1 = std.num.min(y + h, s.h)
+    let yy = y0
+    while yy < y1 {
+        let xx = x0
+        while xx < x1 {
+            px[(yy * s.w + xx).to_u64()] = color
+            xx += 1
+        }
+        yy += 1
+    }
+}
+
+/// Filled circle centered at (cx, cy).
+pub fn circle(mut px: [u32], s: Size, cx: i64, cy: i64, r: i64, color: u32) {
+    let dy = 0 - r
+    while dy <= r {
+        let dx = 0 - r
+        while dx <= r {
+            if dx * dx + dy * dy <= r * r { pixel(mut px, s, cx + dx, cy + dy, color) }
+            dx += 1
+        }
+        dy += 1
+    }
+}
+
+/// Line (Bresenham).
+pub fn line(mut px: [u32], s: Size, ax: i64, ay: i64, bx: i64, by: i64, color: u32) {
+    let dx = if bx > ax { bx - ax } else { ax - bx }
+    let dy = if by > ay { ay - by } else { by - ay }
+    let sx: i64 = if ax < bx { 1 } else { -1 }
+    let sy: i64 = if ay < by { 1 } else { -1 }
+    let x = ax
+    let y = ay
+    let err = dx + dy
+    while true {
+        pixel(mut px, s, x, y, color)
+        if x == bx && y == by { return }
+        let e2 = err * 2
+        if e2 >= dy { err += dy; x += sx }
+        if e2 <= dx { err += dx; y += sy }
+    }
+}
+
+/// 3x5 digits: 15 bits each, row by row from the top left.
+const DIGITS: [u32; 10] = [
+    0b111101101101111u32, 0b010110010010111u32, 0b111001111100111u32, 0b111001111001111u32,
+    0b101101111001001u32, 0b111100111001111u32, 0b111100111101111u32, 0b111001001001001u32,
+    0b111101111101111u32, 0b111101111001111u32,
+]
+
+/// Right-aligned number: `right` is its right edge.
+pub fn number(mut px: [u32], s: Size, right: i64, y: i64, scale: i64, value: u32, color: u32) {
+    let rest = value
+    let x = right - 3 * scale
+    while true {
+        let bits = DIGITS[(rest % 10).to_u64()]
+        for i: u32 in 0..15 {
+            if ((bits >> (14 - i)) & 1) == 1 {
+                let col = (i % 3).to_i64()
+                let row = (i / 3).to_i64()
+                rect(mut px, s, x + col * scale, y + row * scale, scale, scale, color)
+            }
+        }
+        rest = rest / 10
+        x -= 4 * scale
+        if rest == 0 { return }
+    }
+}
