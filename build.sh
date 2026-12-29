@@ -1,13 +1,17 @@
 #!/bin/sh
-# Builds the game into web/index.html, a single file you can open directly.
+# Tests everything, then builds each game into one HTML file in web/ that you can open directly.
 set -eu
 cd "$(dirname "$0")"
 blood test
-blood build bricks.web --target wasm32-unknown-unknown --emit cdylib -o web/bricks.wasm
+for name in bricks storm; do
+  blood build "$name.web" --target wasm32-unknown-unknown --emit cdylib -o "web/$name.wasm"
+done
+blood build bench --target wasm32-unknown-unknown --emit cdylib -o web/bench.wasm
 python3 - <<'P'
 import base64
-w = base64.b64encode(open("web/bricks.wasm", "rb").read()).decode()
-t = open("web/template.html", encoding="utf-8").read()
-open("web/index.html", "w", encoding="utf-8").write(t.replace("__WASM__", w))
+for name, page, out in [("bricks", "template", "index"), ("storm", "storm.template", "storm")]:
+    w = base64.b64encode(open(f"web/{name}.wasm", "rb").read()).decode()
+    t = open(f"web/{page}.html", encoding="utf-8").read()
+    open(f"web/{out}.html", "w", encoding="utf-8").write(t.replace("__WASM__", w))
 P
-echo "Done: web/index.html"
+echo "Done: web/index.html and web/storm.html"

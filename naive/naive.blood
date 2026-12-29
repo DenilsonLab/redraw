@@ -1,0 +1,89 @@
+/// The same drawing functions as `redraw`, written the obvious way: visit every pixel of the shape
+/// and check each one against the canvas. `rect`, `circle` and `line` are the code of `redraw` 0.1.
+/// The tests compare both versions pixel by pixel, and the benchmark compares their speed.
+namespace naive
+
+pub fn clear(mut px: [u32], color: u32) {
+    for i: u64 in 0..px.len { px[i] = color }
+}
+
+pub fn pixel(mut px: [u32], s: redraw.Size, x: i64, y: i64, color: u32) {
+    if x >= 0 && y >= 0 && x < s.w && y < s.h {
+        px[(y * s.w + x).to_u64()] = color
+    }
+}
+
+pub fn rect(mut px: [u32], s: redraw.Size, x: i64, y: i64, w: i64, h: i64, color: u32) {
+    let x0 = std.num.max(x, 0i64)
+    let y0 = std.num.max(y, 0i64)
+    let x1 = std.num.min(x + w, s.w)
+    let y1 = std.num.min(y + h, s.h)
+    let yy = y0
+    while yy < y1 {
+        let xx = x0
+        while xx < x1 {
+            px[(yy * s.w + xx).to_u64()] = color
+            xx += 1
+        }
+        yy += 1
+    }
+}
+
+pub fn circle(mut px: [u32], s: redraw.Size, cx: i64, cy: i64, r: i64, color: u32) {
+    let dy = -r
+    while dy <= r {
+        let dx = -r
+        while dx <= r {
+            if dx * dx + dy * dy <= r * r { pixel(mut px, s, cx + dx, cy + dy, color) }
+            dx += 1
+        }
+        dy += 1
+    }
+}
+
+pub fn line(mut px: [u32], s: redraw.Size, ax: i64, ay: i64, bx: i64, by: i64, color: u32) {
+    let dx = if bx > ax { bx - ax } else { ax - bx }
+    let dy = if by > ay { ay - by } else { by - ay }
+    let sx: i64 = if ax < bx { 1 } else { -1 }
+    let sy: i64 = if ay < by { 1 } else { -1 }
+    let x = ax
+    let y = ay
+    let err = dx + dy
+    while true {
+        pixel(mut px, s, x, y, color)
+        if x == bx && y == by { return }
+        let e2 = err * 2
+        if e2 >= dy { err += dy; x += sx }
+        if e2 <= dx { err += dx; y += sy }
+    }
+}
+
+pub fn sprite(mut px: [u32], s: redraw.Size, x: i64, y: i64, w: i64, h: i64, img: [u32]) {
+    for row: i64 in 0..h {
+        for col: i64 in 0..w {
+            let c = img[(row * w + col).to_u64()]
+            if (c >> 24) != 0 { pixel(mut px, s, x + col, y + row, c) }
+        }
+    }
+}
+
+pub fn sprite_add(mut px: [u32], s: redraw.Size, x: i64, y: i64, w: i64, h: i64, img: [u32]) {
+    for row: i64 in 0..h {
+        for col: i64 in 0..w {
+            let xx = x + col
+            let yy = y + row
+            if xx >= 0 && yy >= 0 && xx < s.w && yy < s.h {
+                let at = (yy * s.w + xx).to_u64()
+                px[at] = add(px[at], img[(row * w + col).to_u64()])
+            }
+        }
+    }
+}
+
+/// Adds two colors one channel at a time, stopping at 255.
+fn add(a: u32, b: u32) -> u32 {
+    let r = std.num.min((a & 255) + (b & 255), 255u32)
+    let g = std.num.min(((a >> 8) & 255) + ((b >> 8) & 255), 255u32)
+    let bl = std.num.min(((a >> 16) & 255) + ((b >> 16) & 255), 255u32)
+    0xff000000u32 | (bl << 16) | (g << 8) | r
+}

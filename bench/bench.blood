@@ -1,0 +1,66 @@
+/// Scenes drawn with either renderer. `bench/run.mjs` times them; the tests compare their pixels.
+namespace bench
+
+const CLEAR: u32 = 0
+const RECT: u32 = 1
+const CIRCLE: u32 = 2
+const LINE: u32 = 3
+const SPRITE: u32 = 4
+pub const KINDS: u32 = 6
+
+/// Small, repeatable random numbers.
+pub fn next(mut seed: u32) -> u32 {
+    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223)
+    seed >> 8
+}
+
+/// A number from `lo` up to, but not including, `hi`.
+pub fn pick(mut seed: u32, lo: i64, hi: i64) -> i64 {
+    lo + (next(mut seed) % (hi - lo).to_u32()).to_i64()
+}
+
+/// Fills `img` (`size` x `size`) with a round, soft dot. Outside the circle it is transparent.
+pub fn dot(mut img: [u32], size: i64) {
+    let r = size / 2
+    for y: i64 in 0..size {
+        for x: i64 in 0..size {
+            let d = (x - r) * (x - r) + (y - r) * (y - r)
+            let light = std.num.max(255 - d * 255 / (r * r + 1), 0i64).to_u32()
+            img[(y * size + x).to_u64()] = if light == 0 { 0 } else { redraw.rgb(light, light / 2, light / 4) }
+        }
+    }
+}
+
+/// Draws `count` random shapes of one kind and about `size` pixels, some of them cut by the edges.
+pub fn draw(mut px: [u32], w: i64, h: i64, img: [u32], size: i64, kind: u32, count: u32, fast: u32, start: u32) {
+    let s = redraw.Size { w: w, h: h }
+    let seed = start
+    for _n: u32 in 0..count {
+        let x = pick(mut seed, -size, w)
+        let y = pick(mut seed, -size, h)
+        let color = redraw.rgb(next(mut seed), next(mut seed), next(mut seed))
+        if kind == CLEAR {
+            if fast == 1 { redraw.clear(mut px, color) } else { naive.clear(mut px, color) }
+        } else if kind == RECT {
+            if fast == 1 { redraw.rect(mut px, s, x, y, size, size, color) } else { naive.rect(mut px, s, x, y, size, size, color) }
+        } else if kind == CIRCLE {
+            if fast == 1 { redraw.circle(mut px, s, x, y, size / 2, color) } else { naive.circle(mut px, s, x, y, size / 2, color) }
+        } else if kind == LINE {
+            let bx = x + pick(mut seed, -size, size + 1)
+            let by = y + pick(mut seed, -size, size + 1)
+            if fast == 1 { redraw.line(mut px, s, x, y, bx, by, color) } else { naive.line(mut px, s, x, y, bx, by, color) }
+        } else if kind == SPRITE {
+            if fast == 1 { redraw.sprite(mut px, s, x, y, size, size, img) } else { naive.sprite(mut px, s, x, y, size, size, img) }
+        } else {
+            if fast == 1 { redraw.sprite_add(mut px, s, x, y, size, size, img) } else { naive.sprite_add(mut px, s, x, y, size, size, img) }
+        }
+    }
+}
+
+@export("bench_draw")
+pub fn run(mut px: [u32], w: i64, h: i64, img: [u32], size: i64, kind: u32, count: u32, fast: u32, start: u32) {
+    draw(mut px, w, h, img, size, kind, count, fast, start)
+}
+
+@export("bench_dot")
+pub fn make_dot(mut img: [u32], size: i64) { dot(mut img, size) }

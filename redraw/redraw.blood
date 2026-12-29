@@ -9,14 +9,37 @@ pub fn rgb(r: u32, g: u32, b: u32) -> u32 {
     0xff000000u32 | ((b & 255) << 16) | ((g & 255) << 8) | (r & 255)
 }
 
+/// Fills the whole buffer. The compiler already turns this simple loop into SIMD.
 pub fn clear(mut px: [u32], color: u32) {
     for i: u64 in 0..px.len { px[i] = color }
 }
 
 /// Sets one pixel. Does nothing outside the canvas.
+@inline
 pub fn pixel(mut px: [u32], s: Size, x: i64, y: i64, color: u32) {
     if x >= 0 && y >= 0 && x < s.w && y < s.h {
         px[(y * s.w + x).to_u64()] = color
+    }
+}
+
+/// Fills `px[from..to]`, four pixels per store. Every filled shape ends up here.
+@inline(always)
+fn span(mut px: [u32], from: u64, to: u64, color: u32) {
+    let i = from
+    if to >= from + 4 {
+        let four = std.simd.u32x4.splat(color)
+        let last = to - 4
+        while i < last {
+            std.simd.u32x4.store_slice(four, mut px, i)
+            i += 4
+        }
+        // The last store may overlap the previous one, so there are no leftover pixels to loop over.
+        std.simd.u32x4.store_slice(four, mut px, last)
+        return
+    }
+    while i < to {
+        px[i] = color
+        i += 1
     }
 }
 
@@ -26,46 +49,164 @@ pub fn rect(mut px: [u32], s: Size, x: i64, y: i64, w: i64, h: i64, color: u32) 
     let y0 = std.num.max(y, 0i64)
     let x1 = std.num.min(x + w, s.w)
     let y1 = std.num.min(y + h, s.h)
-    let yy = y0
-    while yy < y1 {
-        let xx = x0
-        while xx < x1 {
-            px[(yy * s.w + xx).to_u64()] = color
-            xx += 1
-        }
-        yy += 1
+    if x0 >= x1 || y0 >= y1 { return }
+    let wide = (x1 - x0).to_u64()
+    let stride = s.w.to_u64()
+    let at = (y0 * s.w + x0).to_u64()
+    for _row: i64 in y0..y1 {
+        span(mut px, at, at + wide, color)
+        at += stride
     }
 }
 
 /// Filled circle centered at (cx, cy).
 pub fn circle(mut px: [u32], s: Size, cx: i64, cy: i64, r: i64, color: u32) {
-    let dy = 0 - r
-    while dy <= r {
-        let dx = 0 - r
-        while dx <= r {
-            if dx * dx + dy * dy <= r * r { pixel(mut px, s, cx + dx, cy + dy, color) }
-            dx += 1
+    if r < 0 || cx + r < 0 || cy + r < 0 || cx - r >= s.w || cy - r >= s.h { return }
+    // `half` is half the width of the current row. It only shrinks on the way from the middle to
+    // the top, so no square root is needed. Rows above and below the middle are twins.
+    let half = r
+    for dy: i64 in 0..r + 1 {
+        while half * half + dy * dy > r * r { half -= 1 }
+        let x0 = std.num.max(cx - half, 0i64)
+        let x1 = std.num.min(cx + half + 1, s.w)
+        if x0 < x1 {
+            row(mut px, s, x0, x1, cy - dy, color)
+            if dy > 0 { row(mut px, s, x0, x1, cy + dy, color) }
         }
-        dy += 1
     }
 }
 
-/// Line (Bresenham).
+/// Fills from x0 to x1 on row y. The caller has already clipped x.
+@inline(always)
+fn row(mut px: [u32], s: Size, x0: i64, x1: i64, y: i64, color: u32) {
+    if y >= 0 && y < s.h {
+        let start = y * s.w
+        span(mut px, (start + x0).to_u64(), (start + x1).to_u64(), color)
+    }
+}
+
+/// Line (Bresenham). Both ends are included.
 pub fn line(mut px: [u32], s: Size, ax: i64, ay: i64, bx: i64, by: i64, color: u32) {
-    let dx = if bx > ax { bx - ax } else { ax - bx }
-    let dy = if by > ay { ay - by } else { by - ay }
+    let left = std.num.min(ax, bx)
+    let right = std.num.max(ax, bx)
+    let top = std.num.min(ay, by)
+    let bottom = std.num.max(ay, by)
+    if right < 0 || bottom < 0 || left >= s.w || top >= s.h { return }
+    if left == right || top == bottom {
+        rect(mut px, s, left, top, right - left + 1, bottom - top + 1, color)
+        return
+    }
+    let dx = right - left
+    let dy = top - bottom
     let sx: i64 = if ax < bx { 1 } else { -1 }
     let sy: i64 = if ay < by { 1 } else { -1 }
+    // If both ends are on the canvas, so is every pixel between them: no need to check each one.
+    let inside = left >= 0 && top >= 0 && right < s.w && bottom < s.h
     let x = ax
     let y = ay
+    let at = ay * s.w + ax
+    let down = sy * s.w
     let err = dx + dy
     while true {
-        pixel(mut px, s, x, y, color)
+        if inside || (x >= 0 && y >= 0 && x < s.w && y < s.h) { px[at.to_u64()] = color }
         if x == bx && y == by { return }
         let e2 = err * 2
-        if e2 >= dy { err += dy; x += sx }
-        if e2 <= dx { err += dx; y += sy }
+        if e2 >= dy { err += dy; x += sx; at += sx }
+        if e2 <= dx { err += dx; y += sy; at += down }
     }
+}
+
+/// The visible part of a sprite: where it starts in the canvas and in the image, and its size.
+@derive(Copy)
+struct Clip { to: u64, from: u64, w: u64, h: u64 }
+
+@inline(always)
+fn clip(s: Size, x: i64, y: i64, w: i64, h: i64) -> Option<Clip> {
+    let x0 = std.num.max(x, 0i64)
+    let y0 = std.num.max(y, 0i64)
+    let x1 = std.num.min(x + w, s.w)
+    let y1 = std.num.min(y + h, s.h)
+    if x0 >= x1 || y0 >= y1 { return .None }
+    .Some(Clip {
+        to: (y0 * s.w + x0).to_u64()
+        from: ((y0 - y) * w + (x0 - x)).to_u64()
+        w: (x1 - x0).to_u64()
+        h: (y1 - y0).to_u64()
+    })
+}
+
+/// Copies a `w` x `h` image with its top left corner at (x, y). Pixels with alpha 0 are skipped;
+/// any other alpha counts as opaque.
+pub fn sprite(mut px: [u32], s: Size, x: i64, y: i64, w: i64, h: i64, img: [u32]) {
+    let .Some(c) = clip(s, x, y, w, h) else { return }
+    let zero = std.simd.u32x4.splat(0)
+    let alpha = std.simd.u32x4.splat(0xff000000)
+    let to = c.to
+    let from = c.from
+    for _row: u64 in 0..c.h {
+        let i: u64 = 0
+        while i + 4 <= c.w {
+            let new = std.simd.u32x4.load_slice(img, from + i)
+            let old = std.simd.u32x4.load_slice(px, to + i)
+            std.simd.u32x4.store_slice(std.simd.u32x4.select((new & alpha) == zero, old, new), mut px, to + i)
+            i += 4
+        }
+        while i < c.w {
+            let new = img[from + i]
+            if (new >> 24) != 0 { px[to + i] = new }
+            i += 1
+        }
+        to += s.w.to_u64()
+        from += w.to_u64()
+    }
+}
+
+/// Adds an image to what is already there, channel by channel and stopping at 255. Black adds
+/// nothing, so a bright dot that fades to black becomes a glow. Alpha is ignored.
+pub fn sprite_add(mut px: [u32], s: Size, x: i64, y: i64, w: i64, h: i64, img: [u32]) {
+    let .Some(c) = clip(s, x, y, w, h) else { return }
+    let to = c.to
+    let from = c.from
+    for _row: u64 in 0..c.h {
+        let i: u64 = 0
+        while i + 4 <= c.w {
+            let sum = add4(std.simd.u32x4.load_slice(px, to + i), std.simd.u32x4.load_slice(img, from + i))
+            std.simd.u32x4.store_slice(sum, mut px, to + i)
+            i += 4
+        }
+        while i < c.w {
+            px[to + i] = add1(px[to + i], img[from + i])
+            i += 1
+        }
+        to += s.w.to_u64()
+        from += w.to_u64()
+    }
+}
+
+/// Saturating add of the channels of one pixel. Red and blue travel together in one number, with
+/// 8 free bits above each. A sum over 255 sets the lowest free bit, which becomes a mask of ones.
+@inline(always)
+fn add1(a: u32, b: u32) -> u32 {
+    let rb = (a & 0xff00ff) + (b & 0xff00ff)
+    let g = (a & 0xff00) + (b & 0xff00)
+    let rb_over = rb & 0x1000100
+    let g_over = g & 0x10000
+    0xff000000u32 | ((rb | (rb_over - (rb_over >> 8))) & 0xff00ff) | ((g | (g_over - (g_over >> 8))) & 0xff00)
+}
+
+/// `add1` for four pixels at once.
+@inline(always)
+fn add4(a: simd<u32, 4>, b: simd<u32, 4>) -> simd<u32, 4> {
+    let rb_bits = std.simd.u32x4.splat(0xff00ff)
+    let g_bits = std.simd.u32x4.splat(0xff00)
+    let eight = std.simd.u32x4.splat(8)
+    let rb = (a & rb_bits) + (b & rb_bits)
+    let g = (a & g_bits) + (b & g_bits)
+    let rb_over = rb & std.simd.u32x4.splat(0x1000100)
+    let g_over = g & std.simd.u32x4.splat(0x10000)
+    let rb_sum = (rb | (rb_over - (rb_over >> eight))) & rb_bits
+    let g_sum = (g | (g_over - (g_over >> eight))) & g_bits
+    std.simd.u32x4.splat(0xff000000) | rb_sum | g_sum
 }
 
 /// 3x5 digits: 15 bits each, row by row from the top left.

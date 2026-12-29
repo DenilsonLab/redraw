@@ -1,0 +1,7 @@
+/// The obvious per-pixel renderer. It is the yardstick for `redraw`: same pictures, no tricks.
+Package {
+    name: "naive"
+    version: "0.1.0"
+    deps: [Dep { name: "redraw", caps: [] }]
+    caps: []
+}

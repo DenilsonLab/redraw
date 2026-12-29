@@ -1,0 +1,103 @@
+/// The images of the game, computed once at the start, and the drawing of a frame.
+namespace storm
+
+const FOE: i64 = 13
+const FOE_LEN: u64 = 169
+const GLOW: i64 = 8
+const GLOW_LEN: u64 = 64
+/// Each color of spark has this many brightness levels, from faint to full.
+const LEVELS: u64 = 8
+const HALO: i64 = 16
+
+const GLOWS: u64 = 507
+const HALO_AT: u64 = 2043
+/// Pixels for 3 foes, 3 x 8 glows and the halo of a shot.
+pub const ART: u64 = 2299
+
+fn tint(kind: u64, light: u32) -> u32 {
+    match kind {
+        0 => redraw.rgb(light, light / 4, light / 3),
+        1 => redraw.rgb(light, light * 3 / 5, light / 6),
+        _ => redraw.rgb(light / 4, light * 3 / 5, light),
+    }
+}
+
+/// A round light that is `light` in the center and black at the edge, for `redraw.sprite_add`.
+fn glow(mut img: [u32], at: u64, size: i64, kind: u64, light: i64) {
+    let full = size * size
+    for y: i64 in 0..size {
+        for x: i64 in 0..size {
+            // Twice the distance to the center, so an even size needs no fractions.
+            let dx = x * 2 + 1 - size
+            let dy = y * 2 + 1 - size
+            let near = std.num.max(full - dx * dx - dy * dy, 0i64)
+            img[at + (y * size + x).to_u64()] = tint(kind, (light * near / full * near / full).to_u32())
+        }
+    }
+}
+
+/// A diamond, a ring and a square. Pixels outside the shape stay transparent.
+fn foe(mut img: [u32], at: u64, kind: u64) {
+    for y: i64 in 0..FOE {
+        for x: i64 in 0..FOE {
+            let dx = (x - 6).abs()
+            let dy = (y - 6).abs()
+            let far = match kind {
+                0 => dx + dy,
+                1 => (dx * dx + dy * dy) / 6,
+                _ => std.num.max(dx, dy) + 1,
+            }
+            img[at + (y * FOE + x).to_u64()] = if far > 6 { 0 } else if far >= 5 || far < 2 { tint(kind, 255) } else { tint(kind, 90) }
+        }
+    }
+}
+
+pub fn paint(mut art: [u32]) {
+    for kind: u64 in 0..3 {
+        foe(mut art, kind * FOE_LEN, kind)
+        for level: u64 in 0..LEVELS {
+            glow(mut art, GLOWS + (kind * LEVELS + level) * GLOW_LEN, GLOW, kind, (level.to_i64() + 1) * 28)
+        }
+    }
+    glow(mut art, HALO_AT, HALO, 2, 255)
+}
+
+/// Draws a frame with `redraw`, or with `naive` to compare. Both give the same picture.
+pub fn draw(s: State, foes: [Foe], shots: [Shot], sparks: [Spark], art: [u32], mut px: [u32], fast: bool) {
+    let size = redraw.Size { w: W, h: H }
+    let ink = redraw.rgb(238, 240, 245)
+    let back = redraw.rgb(16, 19, 30)
+    if fast { redraw.clear(mut px, back) } else { naive.clear(mut px, back) }
+    for i: u64 in 0..s.sparks.to_u64() {
+        let p = sparks[i]
+        let level = std.num.min(p.life.to_u64() / 6, LEVELS - 1)
+        let at = GLOWS + (p.kind.to_u64() * LEVELS + level) * GLOW_LEN
+        add(mut px, size, p.x.to_i64() - GLOW / 2, p.y.to_i64() - GLOW / 2, GLOW, art[at..at + GLOW_LEN], fast)
+    }
+    for i: u64 in 0..s.foes.to_u64() {
+        let f = foes[i]
+        let at = f.kind.to_u64() * FOE_LEN
+        let img = art[at..at + FOE_LEN]
+        let x = f.x.to_i64() - FOE / 2
+        let y = f.y.to_i64() - FOE / 2
+        if fast { redraw.sprite(mut px, size, x, y, FOE, FOE, img) } else { naive.sprite(mut px, size, x, y, FOE, FOE, img) }
+    }
+    for i: u64 in 0..s.shots.to_u64() {
+        add(mut px, size, shots[i].x.to_i64() - HALO / 2, shots[i].y.to_i64() - HALO / 2, HALO, art[HALO_AT..ART], fast)
+    }
+    // The ship blinks while it can't be hurt.
+    if s.phase != 2 && s.shield / 6 % 2 == 0 {
+        disc(mut px, size, s.x.to_i64(), s.y.to_i64(), 7, ink, fast)
+        disc(mut px, size, s.x.to_i64(), s.y.to_i64(), 4, back, fast)
+    }
+    for i: i64 in 0..s.lives.to_i64() { disc(mut px, size, 14 + i * 14, 14, 5, redraw.rgb(232, 72, 85), fast) }
+    redraw.number(mut px, size, W - 10, 8, 3, s.score, ink)
+}
+
+fn add(mut px: [u32], size: redraw.Size, x: i64, y: i64, side: i64, img: [u32], fast: bool) {
+    if fast { redraw.sprite_add(mut px, size, x, y, side, side, img) } else { naive.sprite_add(mut px, size, x, y, side, side, img) }
+}
+
+fn disc(mut px: [u32], size: redraw.Size, x: i64, y: i64, r: i64, color: u32, fast: bool) {
+    if fast { redraw.circle(mut px, size, x, y, r, color) } else { naive.circle(mut px, size, x, y, r, color) }
+}

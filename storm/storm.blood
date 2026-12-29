@@ -1,0 +1,270 @@
+/// Redraw Storm: the ship fires in every direction by itself, the player only has to dodge.
+/// The caller owns all the memory. Living things are packed at the front of each slice, and
+/// `State` says how many there are: removing one moves the last into its place.
+namespace storm
+
+pub const W: i64 = 640
+pub const H: i64 = 360
+const WF: f32 = 640.0
+const HF: f32 = 360.0
+
+pub const MAX_FOES: u64 = 3000
+pub const MAX_SHOTS: u64 = 1500
+pub const MAX_SPARKS: u64 = 20000
+
+/// Collision grid: one cell per 16x16 pixels, so a shot looks at 4 cells at most.
+const CELL: i64 = 16
+const COLS: i64 = 40
+const ROWS: i64 = 23
+pub const CELLS: u64 = 920
+const NONE: u32 = 0xffffffff
+/// Added to the `kind` of a foe that was hit in this step, until it is removed.
+const DEAD: u32 = 3
+
+const FOE_R: f32 = 6.0
+const SHOT_R: f32 = 3.0
+const SHIP_SPEED: f32 = 4.0
+const SPARK_LIFE: u32 = 64
+const LIVES: u32 = 5
+
+/// `phase`: 0 ready, 1 playing, 2 over. `shield` counts the steps left without taking damage.
+@repr(C) @derive(Copy, Eq, Show)
+pub struct State {
+    foes: u32
+    shots: u32
+    sparks: u32
+    score: u32
+    lives: u32
+    phase: u32
+    tick: u32
+    shield: u32
+    seed: u32
+    x: f32
+    y: f32
+    aim_x: f32
+    aim_y: f32
+}
+
+/// `next` links the foes that share a grid cell.
+@repr(C) @derive(Copy)
+pub struct Foe { x: f32, y: f32, vx: f32, vy: f32, kind: u32, next: u32 }
+
+@repr(C) @derive(Copy)
+pub struct Shot { x: f32, y: f32, vx: f32, vy: f32 }
+
+@repr(C) @derive(Copy)
+pub struct Spark { x: f32, y: f32, vx: f32, vy: f32, life: u32, kind: u32 }
+
+pub fn fresh(seed: u32) -> State {
+    State {
+        foes: 0, shots: 0, sparks: 0, score: 0, lives: LIVES, phase: 0, tick: 0, shield: 0,
+        seed: seed, x: WF / 2.0, y: HF / 2.0, aim_x: 1.0, aim_y: 0.0,
+    }
+}
+
+/// A repeatable random number from 0 up to, but not including, 1.
+fn random(mut s: State) -> f32 {
+    s.seed = s.seed.wrapping_mul(1664525).wrapping_add(1013904223)
+    (s.seed >> 8).to_f32() / 16777216.0
+}
+
+/// Advances one fixed 1/60 s step. The ship heads for (to_x, to_y).
+pub fn step(mut s: State, mut foes: [Foe], mut shots: [Shot], mut sparks: [Spark], mut grid: [u32], to_x: f32, to_y: f32) {
+    move_sparks(mut s, mut sparks)
+    if s.phase != 1 { return }
+    s.tick += 1
+    if s.shield > 0 { s.shield -= 1 }
+    move_ship(mut s, to_x, to_y)
+    spawn(mut s, mut foes)
+    if s.tick % 2 == 0 { fire(mut s, mut shots) }
+    move_foes(mut s, mut foes, mut sparks)
+    index(s, mut foes, mut grid)
+    move_shots(mut s, mut foes, mut shots, mut sparks, mut grid)
+}
+
+fn move_ship(mut s: State, to_x: f32, to_y: f32) {
+    let dx = to_x - s.x
+    let dy = to_y - s.y
+    let far = (dx * dx + dy * dy).sqrt()
+    if far > SHIP_SPEED {
+        s.x += dx / far * SHIP_SPEED
+        s.y += dy / far * SHIP_SPEED
+    } else {
+        s.x = to_x
+        s.y = to_y
+    }
+    s.x = std.num.clamp(s.x, 8.0, WF - 8.0)
+    s.y = std.num.clamp(s.y, 8.0, HF - 8.0)
+}
+
+/// Foes enter from just outside the edges, more of them per step as time goes by.
+fn spawn(mut s: State, mut foes: [Foe]) {
+    let count = 2 + s.tick / 900
+    for _n: u32 in 0..count {
+        if s.foes.to_u64() >= MAX_FOES { return }
+        let along = random(mut s)
+        let side = random(mut s)
+        let x = if side < 0.25 { -10.0 } else if side < 0.5 { WF + 10.0 } else { along * WF }
+        let y = if side < 0.5 { along * HF } else if side < 0.75 { -10.0 } else { HF + 10.0 }
+        let kind = (random(mut s) * 3.0).to_u32()
+        foes[s.foes.to_u64()] = Foe { x: x, y: y, vx: 0.0, vy: 0.0, kind: kind, next: NONE }
+        s.foes += 1
+    }
+}
+
+/// Six arms that turn a little with every volley.
+fn fire(mut s: State, mut shots: [Shot]) {
+    let x = s.aim_x * 0.98163 - s.aim_y * 0.19081
+    let y = s.aim_x * 0.19081 + s.aim_y * 0.98163
+    let size = (x * x + y * y).sqrt()
+    s.aim_x = x / size
+    s.aim_y = y / size
+    let dx = s.aim_x
+    let dy = s.aim_y
+    for _arm: u32 in 0..6 {
+        if s.shots.to_u64() < MAX_SHOTS {
+            shots[s.shots.to_u64()] = Shot { x: s.x, y: s.y, vx: dx * 4.5, vy: dy * 4.5 }
+            s.shots += 1
+        }
+        // Turn 60 degrees.
+        let turned = dx * 0.5 - dy * 0.8660254
+        dy = dx * 0.8660254 + dy * 0.5
+        dx = turned
+    }
+}
+
+/// Foes chase the ship, circling around it. Each kind has its own speed.
+fn move_foes(mut s: State, mut foes: [Foe], mut sparks: [Spark]) {
+    let hit = false
+    for i: u64 in 0..s.foes.to_u64() {
+        let f = foes[i]
+        let dx = s.x - f.x
+        let dy = s.y - f.y
+        let far = (dx * dx + dy * dy).sqrt() + 0.001
+        let speed = 0.7 + f.kind.to_f32() * 0.25
+        let swirl: f32 = if f.kind == 1 { -0.6 } else { 0.6 }
+        let want_x = (dx - dy * swirl) / far * speed
+        let want_y = (dy + dx * swirl) / far * speed
+        foes[i].vx = f.vx + (want_x - f.vx) * 0.05
+        foes[i].vy = f.vy + (want_y - f.vy) * 0.05
+        foes[i].x = f.x + foes[i].vx
+        foes[i].y = f.y + foes[i].vy
+        if far < FOE_R + 5.0 { hit = true }
+    }
+    if hit && s.shield == 0 { hurt(mut s, mut foes, mut sparks) }
+}
+
+/// Losing a life clears the area around the ship, so one mistake doesn't end the game.
+fn hurt(mut s: State, mut foes: [Foe], mut sparks: [Spark]) {
+    s.lives -= 1
+    s.shield = 120
+    let i: u64 = 0
+    while i < s.foes.to_u64() {
+        let dx = foes[i].x - s.x
+        let dy = foes[i].y - s.y
+        if dx * dx + dy * dy < 100.0 * 100.0 { kill(mut s, mut foes, mut sparks, i) } else { i += 1 }
+    }
+    if s.lives == 0 { s.phase = 2 }
+}
+
+/// Removes a foe and turns it into sparks. The last foe takes its place.
+fn kill(mut s: State, mut foes: [Foe], mut sparks: [Spark], i: u64) {
+    let f = foes[i]
+    s.foes -= 1
+    foes[i] = foes[s.foes.to_u64()]
+    for _n: u32 in 0..48 {
+        if s.sparks.to_u64() >= MAX_SPARKS { return }
+        let vx = random(mut s) * 2.0 - 1.0
+        let vy = random(mut s) * 2.0 - 1.0
+        let speed = 0.5 + random(mut s) * 3.0
+        let life = SPARK_LIFE / 2 + (random(mut s) * 32.0).to_u32()
+        sparks[s.sparks.to_u64()] = Spark { x: f.x, y: f.y, vx: vx * speed, vy: vy * speed, life: life, kind: f.kind }
+        s.sparks += 1
+    }
+}
+
+/// The grid cell at a position, or `.None` off the canvas.
+fn cell(x: f32, y: f32) -> Option<u64> {
+    if x < 0.0 || y < 0.0 || x >= WF || y >= HF { return .None }
+    .Some((y.to_i64() / CELL * COLS + x.to_i64() / CELL).to_u64())
+}
+
+/// Lists the foes in each cell: `grid` holds the first one and `next` leads to the others.
+fn index(s: State, mut foes: [Foe], mut grid: [u32]) {
+    for i: u64 in 0..CELLS { grid[i] = NONE }
+    for i: u32 in 0..s.foes {
+        let at = i.to_u64()
+        if cell(foes[at].x, foes[at].y) is .Some(c) {
+            foes[at].next = grid[c]
+            grid[c] = i
+        }
+    }
+}
+
+/// The first foe touched by a shot at (x, y). Skips those already marked as dead.
+fn touched(foes: [Foe], grid: [u32], x: f32, y: f32) -> u32 {
+    let reach = FOE_R + SHOT_R
+    let c0 = std.num.max((x - reach).to_i64() / CELL, 0i64)
+    let c1 = std.num.min((x + reach).to_i64() / CELL, COLS - 1)
+    let r0 = std.num.max((y - reach).to_i64() / CELL, 0i64)
+    let r1 = std.num.min((y + reach).to_i64() / CELL, ROWS - 1)
+    for r: i64 in r0..r1 + 1 {
+        for c: i64 in c0..c1 + 1 {
+            let i = grid[(r * COLS + c).to_u64()]
+            while i != NONE {
+                let f = foes[i.to_u64()]
+                let dx = f.x - x
+                let dy = f.y - y
+                if f.kind < DEAD && dx * dx + dy * dy < reach * reach { return i }
+                i = f.next
+            }
+        }
+    }
+    NONE
+}
+
+fn move_shots(mut s: State, mut foes: [Foe], mut shots: [Shot], mut sparks: [Spark], mut grid: [u32]) {
+    let i: u64 = 0
+    while i < s.shots.to_u64() {
+        shots[i].x += shots[i].vx
+        shots[i].y += shots[i].vy
+        let x = shots[i].x
+        let y = shots[i].y
+        let gone = x < 0.0 || y < 0.0 || x >= WF || y >= HF
+        if !gone {
+            let hit = touched(foes, grid, x, y)
+            if hit != NONE {
+                // Only mark it: moving foes around now would break the lists in the grid.
+                let at = hit.to_u64()
+                foes[at].kind += DEAD
+                gone = true
+            }
+        }
+        if gone {
+            s.shots -= 1
+            shots[i] = shots[s.shots.to_u64()]
+        } else { i += 1 }
+    }
+    let j: u64 = 0
+    while j < s.foes.to_u64() {
+        if foes[j].kind >= DEAD {
+            foes[j].kind -= DEAD
+            s.score += 1
+            kill(mut s, mut foes, mut sparks, j)
+        } else { j += 1 }
+    }
+}
+
+fn move_sparks(mut s: State, mut sparks: [Spark]) {
+    let i: u64 = 0
+    while i < s.sparks.to_u64() {
+        let p = sparks[i]
+        if p.life <= 1 {
+            s.sparks -= 1
+            sparks[i] = sparks[s.sparks.to_u64()]
+        } else {
+            sparks[i] = Spark { x: p.x + p.vx, y: p.y + p.vy, vx: p.vx * 0.96, vy: p.vy * 0.96, life: p.life - 1, kind: p.kind }
+            i += 1
+        }
+    }
+}

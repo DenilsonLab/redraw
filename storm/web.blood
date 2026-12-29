@@ -1,0 +1,24 @@
+/// Functions called by the web page, which allocates every slice once.
+namespace storm.web
+
+@export("storm_reset")
+pub fn reset(mut s: storm.State, seed: u32) { s = storm.fresh(seed) }
+
+@export("storm_start")
+pub fn start(mut s: storm.State) {
+    if s.phase == 2 { s = storm.fresh(s.seed) }
+    s.phase = 1
+}
+
+@export("storm_paint")
+pub fn paint(mut art: [u32]) { storm.paint(mut art) }
+
+@export("storm_step")
+pub fn step(mut s: storm.State, mut foes: [storm.Foe], mut shots: [storm.Shot], mut sparks: [storm.Spark], mut grid: [u32], x: f32, y: f32) {
+    storm.step(mut s, mut foes, mut shots, mut sparks, mut grid, x, y)
+}
+
+@export("storm_draw")
+pub fn draw(s: storm.State, foes: [storm.Foe], shots: [storm.Shot], sparks: [storm.Spark], art: [u32], mut px: [u32], fast: u32) {
+    storm.draw(s, foes, shots, sparks, art, mut px, fast != 0)
+}

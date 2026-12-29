@@ -1,0 +1,31 @@
+namespace bench
+
+/// Draws the same scene with both renderers and compares every pixel.
+fn same(kind: u32, size: i64, seed: u32) -> bool {
+    // Odd canvas sizes exercise the pixels left over after each group of four.
+    let w: i64 = 37 + (seed % 9).to_i64()
+    let h: i64 = 23
+    let img: Vec<u32> = Vec.filled((size * size).to_u64(), 0u32)
+    dot(mut img, size)
+    let a: Vec<u32> = Vec.filled((w * h).to_u64(), 0xff102030u32)
+    let b: Vec<u32> = Vec.filled((w * h).to_u64(), 0xff102030u32)
+    draw(mut a, w, h, img, size, kind, 12, 1, seed)
+    draw(mut b, w, h, img, size, kind, 12, 0, seed)
+    a == b
+}
+
+test "redraw and naive draw the same pixels" {
+    for kind: u32 in 0..KINDS {
+        for size: i64 in 1..60 {
+            for seed: u32 in 0..9 { assert same(kind, size, seed) }
+        }
+    }
+}
+
+test "adding stops at 255 in every channel" {
+    let s = redraw.Size { w: 5, h: 1 }
+    let img: Vec<u32> = Vec.filled(5, redraw.rgb(200, 1, 255))
+    let px: Vec<u32> = Vec.filled(5, redraw.rgb(100, 2, 255))
+    redraw.sprite_add(mut px, s, 0, 0, 5, 1, img)
+    for i: u64 in 0..5 { assert px[i] == redraw.rgb(255, 3, 255) }
+}

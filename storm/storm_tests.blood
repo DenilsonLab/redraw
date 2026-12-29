@@ -1,0 +1,55 @@
+namespace storm
+
+struct World { s: State, foes: Vec<Foe>, shots: Vec<Shot>, sparks: Vec<Spark>, grid: Vec<u32> }
+
+fn world() -> World {
+    let s = fresh(7)
+    s.phase = 1
+    World {
+        s: s
+        foes: Vec.filled(MAX_FOES, Foe { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, kind: 0, next: 0 })
+        shots: Vec.filled(MAX_SHOTS, Shot { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0 })
+        sparks: Vec.filled(MAX_SPARKS, Spark { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, life: 0, kind: 0 })
+        grid: Vec.filled(CELLS, 0u32)
+    }
+}
+
+fn play(mut w: World, steps: u64) {
+    for _i: u64 in 0..steps { step(mut w.s, mut w.foes, mut w.shots, mut w.sparks, mut w.grid, 320.0, 180.0) }
+}
+
+test "the sizes the page allocates match" {
+    assert std.mem.size_of<State>() == 52
+    assert std.mem.size_of<Foe>() == 24
+    assert std.mem.size_of<Shot>() == 16
+    assert std.mem.size_of<Spark>() == 24
+    assert GLOWS == 3 * FOE_LEN && HALO_AT == GLOWS + 3 * LEVELS * GLOW_LEN && ART == HALO_AT + 256
+    assert CELLS.to_i64() == COLS * ROWS && COLS * CELL >= W && ROWS * CELL >= H
+}
+
+test "shots kill foes, and dead foes become sparks" {
+    let w = world()
+    play(mut w, 600)
+    assert w.s.score > 0 && w.s.sparks > 0
+}
+
+test "a ship that never moves loses, and nothing exceeds its slice" {
+    let w = world()
+    for _i: u64 in 0..100 { if w.s.phase == 1 { play(mut w, 600) } }
+    assert w.s.phase == 2 && w.s.lives == 0
+    // The sparks burn out after the game ends.
+    play(mut w, 100)
+    assert w.s.sparks == 0
+}
+
+test "both renderers draw the same frame" {
+    let w = world()
+    play(mut w, 900)
+    let art: Vec<u32> = Vec.filled(ART, 0u32)
+    paint(mut art)
+    let a: Vec<u32> = Vec.filled((W * H).to_u64(), 0u32)
+    let b: Vec<u32> = Vec.filled((W * H).to_u64(), 0u32)
+    draw(w.s, w.foes, w.shots, w.sparks, art, mut a, true)
+    draw(w.s, w.foes, w.shots, w.sparks, art, mut b, false)
+    assert a == b
+}

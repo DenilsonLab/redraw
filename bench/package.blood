@@ -1,0 +1,9 @@
+/// Compares `redraw` with `naive`: same pictures (tests) and how long each takes (benchmark).
+Package {
+    name: "bench"
+    version: "0.1.0"
+    entry: "bench"
+    deps: [Dep { name: "redraw", caps: [] }, Dep { name: "naive", caps: [] }]
+    caps: []
+    ffi: Ffi { symbols: ["bench_*"] }
+}

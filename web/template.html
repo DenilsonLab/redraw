@@ -12,12 +12,13 @@ canvas{display:block;width:100%;aspect-ratio:4/3;image-rendering:pixelated;borde
 canvas:focus-visible{outline:3px solid #f9c846;outline-offset:3px}
 #msg{min-height:1.5em;margin:12px 0 0;font-weight:600;color:#f9c846}
 p{margin:4px 0 0}
+a{color:#f9c846}
 </style></head><body><main>
 <h1>Blood Bricks</h1>
 <canvas id="c" width="320" height="240" tabindex="0" aria-label="Brick-breaking game"></canvas>
 <p id="msg" role="status">Loading…</p>
 <p>Drag to move the paddle, or use the arrow keys and space.</p>
-<p>Drawn by Redraw, a small software renderer written from scratch in Blood and compiled to WebAssembly.</p>
+<p>Drawn by Redraw, a small software renderer written from scratch in Blood and compiled to WebAssembly. <a href="storm.html">Play Redraw Storm</a>, the demo with thousands of moving things.</p>
 </main><script>{
 const msg=document.getElementById('msg'),c=document.getElementById('c'),ctx=c.getContext('2d');
 const bytes=Uint8Array.from(atob('__WASM__'),x=>x.charCodeAt(0));
@@ -42,8 +43,9 @@ WebAssembly.instantiate(bytes,{}).then(({instance})=>{
       acc-=1000/60;
       let dir=(keys.ArrowRight?1:0)-(keys.ArrowLeft?1:0);
       if(target!==null){const d=target-paddle();dir=Math.abs(d)<3?0:Math.sign(d)}
-      e.bricks_frame(st,px,N,dir,fire,1);fire=0;
+      e.bricks_step(st,dir,fire);fire=0;
     }
+    e.bricks_draw(st,px,N);
     // Recreate the view each time: memory.grow invalidates old ones.
     ctx.putImageData(new ImageData(new Uint8ClampedArray(e.memory.buffer,px,N*4),320,240),0,0);
     const p=e.bricks_phase(st);if(p!==shown){shown=p;msg.textContent=TXT[p]}

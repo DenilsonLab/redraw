@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Redraw Storm</title>
+<meta name="claude:search" content="An arcade game where a ship dodges thousands of enemies while firing in every direction. Drawn on the CPU by Redraw, a small 2D library written in the Blood programming language and compiled to WebAssembly.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:#10131e;color:#eef0f5;color-scheme:dark;font:16px/1.5 system-ui,sans-serif;display:grid;place-content:center;justify-items:center;padding:16px}
+main{width:min(94vw,calc((100vh - 350px)*16/9),1280px);min-width:280px}
+h1{font-size:32px;line-height:1.05;margin:0 0 12px}
+canvas{display:block;width:100%;aspect-ratio:16/9;image-rendering:pixelated;border:2px solid #3c4258;border-radius:6px;touch-action:none;cursor:pointer}
+canvas:focus-visible{outline:3px solid #f9c846;outline-offset:3px}
+#msg{min-height:1.5em;margin:12px 0 0;font-weight:600;color:#f9c846}
+p{margin:4px 0 0}
+a{color:#f9c846}
+#stats{display:grid;grid-template-columns:repeat(4,1fr);gap:4px 16px;margin:12px 0 0}
+#stats div{display:flex;flex-direction:column-reverse}
+dt{color:#a9afc3;font-size:14px}
+dd{margin:0;font-size:20px;font-weight:600;font-variant-numeric:tabular-nums}
+button{font:inherit;color:inherit;background:#232840;border:2px solid #3c4258;border-radius:6px;padding:8px 14px;min-height:44px;margin:12px 0 4px;cursor:pointer}
+button:hover{border-color:#f9c846}
+button:focus-visible{outline:3px solid #f9c846;outline-offset:3px}
+@media(max-width:560px){#stats{grid-template-columns:repeat(2,1fr)}}
+</style></head><body><main>
+<h1>Redraw Storm</h1>
+<canvas id="c" width="640" height="360" tabindex="0" aria-label="Arcade game: move the ship to dodge the swarm"></canvas>
+<p id="msg" role="status">Loading…</p>
+<p>The ship fires by itself. Move the pointer or drag to dodge, or use the arrow keys. Space starts the game.</p>
+<dl id="stats">
+<div><dt>CPU time per frame</dt><dd id="ms">–</dd></div>
+<div><dt>Share of a 60 fps frame</dt><dd id="load">–</dd></div>
+<div><dt>Moving things</dt><dd id="count">–</dd></div>
+<div><dt>Frames per second</dt><dd id="fps">–</dd></div>
+</dl>
+<button id="mode" type="button">Switch to per-pixel drawing</button>
+<p id="modeinfo">Drawing with Redraw. Switch to the obvious per-pixel code to compare the time: the picture stays the same.</p>
+<p><a href="index.html">Play Blood Bricks</a>, the smaller game made with the same library.</p>
+</main><script>{
+const $=id=>document.getElementById(id),msg=$('msg'),c=$('c'),ctx=c.getContext('2d');
+const bytes=Uint8Array.from(atob('__WASM__'),x=>x.charCodeAt(0));
+const TXT=['Tap or press space to start','','Game over. Tap or press space to play again'];
+WebAssembly.instantiate(bytes,{}).then(({instance})=>{
+  const e=instance.exports, W=640, H=360, N=W*H;
+  if(e.__wasm_call_ctors)e.__wasm_call_ctors();
+  const alloc=n=>{const p=e.blood_alloc(n,16)>>>0;if(!p)throw Error('out of memory');return p};
+  // Counts and sizes in bytes match the constants and structs in storm.blood (its tests check them).
+  const FOES=3000,SHOTS=1500,SPARKS=20000,CELLS=920,ART=2299;
+  const st=alloc(52),foes=alloc(FOES*24),shots=alloc(SHOTS*16),sparks=alloc(SPARKS*24),grid=alloc(CELLS*4),art=alloc(ART*4),px=alloc(N*4);
+  e.storm_paint(art,ART);
+  e.storm_reset(st,Date.now()>>>0);
+  const keys={};let target=null,fast=1,last=performance.now(),acc=0,shown=-1,spent=0,frames=0,since=last;
+  const ship=()=>{const v=new DataView(e.memory.buffer);return [v.getFloat32(st+36,true),v.getFloat32(st+40,true)]};
+  const phase=()=>new DataView(e.memory.buffer).getUint32(st+20,true);
+  const start=()=>{if(phase()!==1)e.storm_start(st)};
+  const aim=v=>{const r=c.getBoundingClientRect();target=[(v.clientX-r.left)/r.width*W,(v.clientY-r.top)/r.height*H]};
+  c.addEventListener('pointerdown',v=>{c.setPointerCapture(v.pointerId);aim(v);start()});
+  c.addEventListener('pointermove',aim);
+  addEventListener('keydown',v=>{
+    if(v.target===$('mode')&&v.key===' ')return;
+    if(v.key===' '){v.preventDefault();if(!v.repeat)start()}
+    else if(v.key.startsWith('Arrow')){v.preventDefault();target=null;keys[v.key]=1}
+  });
+  addEventListener('keyup',v=>{keys[v.key]=0});
+  addEventListener('blur',()=>{for(const k in keys)keys[k]=0});
+  $('mode').addEventListener('click',()=>{
+    fast=1-fast;
+    $('mode').textContent=fast?'Switch to per-pixel drawing':'Switch back to Redraw';
+    $('modeinfo').textContent=fast?'Drawing with Redraw. Switch to the obvious per-pixel code to compare the time: the picture stays the same.':'Drawing one pixel at a time, checking each one. Switch back to see the time Redraw saves.';
+    spent=frames=0;since=performance.now();
+  });
+  const loop=now=>{
+    acc=Math.min(acc+now-last,100);last=now;
+    const t=performance.now();
+    while(acc>=1000/60){
+      acc-=1000/60;
+      const [x,y]=ship();
+      // With the keyboard, head for a point well past the ship in that direction.
+      const to=target||[x+50*((keys.ArrowRight?1:0)-(keys.ArrowLeft?1:0)),y+50*((keys.ArrowDown?1:0)-(keys.ArrowUp?1:0))];
+      e.storm_step(st,foes,FOES,shots,SHOTS,sparks,SPARKS,grid,CELLS,to[0],to[1]);
+    }
+    e.storm_draw(st,foes,FOES,shots,SHOTS,sparks,SPARKS,art,ART,px,N,fast);
+    // Recreate the view each time: memory.grow invalidates old ones.
+    ctx.putImageData(new ImageData(new Uint8ClampedArray(e.memory.buffer,px,N*4),W,H),0,0);
+    spent+=performance.now()-t;frames++;
+    if(now-since>=500){
+      const ms=spent/frames,s=new Uint32Array(e.memory.buffer,st,3);
+      $('ms').textContent=ms.toFixed(2)+' ms';
+      $('load').textContent=(ms/(1000/60)*100).toFixed(0)+' %';
+      $('count').textContent=(s[0]+s[1]+s[2]).toLocaleString('en');
+      $('fps').textContent=Math.round(frames*1000/(now-since));
+      spent=frames=0;since=now;
+    }
+    const p=phase();if(p!==shown){shown=p;msg.textContent=TXT[p]}
+    requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
+}).catch(x=>{msg.textContent='Could not start the game: '+x.message});
+}</script></body></html>

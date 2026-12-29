@@ -1,0 +1,9 @@
+/// A game with thousands of moving things on screen, to put `redraw` under load.
+Package {
+    name: "storm"
+    version: "0.1.0"
+    entry: "storm.web"
+    deps: [Dep { name: "redraw", caps: [] }, Dep { name: "naive", caps: [] }]
+    caps: []
+    ffi: Ffi { symbols: ["storm_*"] }
+}
