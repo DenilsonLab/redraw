@@ -80,6 +80,31 @@ A call costs about 15 ns, so there is no need to group your drawings. An image w
 
 This suits small, pixel-art canvases. At high resolutions, or with rotation and filters, use the GPU.
 
+### Against plain JavaScript
+
+The same drawings in [well-optimized plain JavaScript](bench/pure.js), which a test checks pixel by pixel, on Node 22 and the same server:
+
+| Drawing | Plain JavaScript | redraw2d | Speedup |
+|---|---:|---:|---:|
+| Clear 640x360 | 15,215 ns | 15,448 ns | 1.0x |
+| Rectangle 16x16 | 224 ns | 80 ns | 2.8x |
+| Rectangle 64x64 | 1,128 ns | 519 ns | 2.2x |
+| Translucent rectangle 64x64 | 5,915 ns | 2,427 ns | 2.4x |
+| Circle 32 px wide | 665 ns | 368 ns | 1.8x |
+| Sprite 16x16 | 390 ns | 150 ns | 2.6x |
+| Sprite 64x64 | 5,444 ns | 1,245 ns | 4.4x |
+| Half transparent sprite 16x16 | 604 ns | 228 ns | 2.6x |
+| Half transparent sprite 64x64 | 8,450 ns | 2,486 ns | 3.4x |
+| Sprite 16x16, with opacity | 751 ns | 268 ns | 2.8x |
+| Sprite 16x16, added light | 839 ns | 197 ns | 4.2x |
+| Rectangle 1x1 | 16 ns | 35 ns | 0.5x |
+
+The gain comes from working on four pixels per instruction, which JavaScript can't do. It disappears when there is nothing to group: filling the whole canvas is a tie, because `fill` is already native, and for loose pixels plain JavaScript is faster, because the call costs more than the drawing. For those, write to `pixels`. Measure on your machine with `npm run bench`.
+
+## How it runs in a browser
+
+Browsers don't know Blood, and don't need to. `build.sh` compiles the Blood code to WebAssembly, a format that every modern browser runs, and saves the result as text inside `wasm.js`. Nobody who uses the library has to install Blood; only whoever changes the Blood code does.
+
 ## Limits
 
 - No rotation or scaling of images, and a single font.

@@ -9,7 +9,7 @@
   "files": ["redraw.js", "redraw.d.ts", "wasm.js", "README.es.md"],
   "sideEffects": false,
   "engines": { "node": ">=18" },
-  "scripts": { "test": "node --test test/*.test.js", "sheet": "node examples/make-sheet.js" },
+  "scripts": { "test": "node --test test/*.test.js", "bench": "node bench/run.js", "sheet": "node examples/make-sheet.js" },
   "keywords": ["2d", "pixel-art", "canvas", "webassembly", "simd", "software-renderer", "sprites", "game"],
   "homepage": "https://github.com/DenilsonLab/redraw/tree/main/js",
   "repository": { "type": "git", "url": "git+https://github.com/DenilsonLab/redraw.git", "directory": "js" },

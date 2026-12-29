@@ -80,6 +80,31 @@ Cada llamada cuesta unos 15 ns, así que no hace falta agrupar los dibujos. Las 
 
 Es ideal para lienzos pequeños de pixel art. Para alta resolución, rotación o filtros, usa la GPU.
 
+### Contra JavaScript puro
+
+Los mismos dibujos en [JavaScript puro bien optimizado](bench/pure.js), que un test compara píxel por píxel, con Node 22 y en el mismo servidor:
+
+| Dibujo | JavaScript puro | redraw2d | Mejora |
+|---|---:|---:|---:|
+| Rellenar 640x360 | 15.215 ns | 15.448 ns | 1,0x |
+| Rectángulo de 16x16 | 224 ns | 80 ns | 2,8x |
+| Rectángulo de 64x64 | 1.128 ns | 519 ns | 2,2x |
+| Rectángulo translúcido de 64x64 | 5.915 ns | 2.427 ns | 2,4x |
+| Círculo de 32 px de ancho | 665 ns | 368 ns | 1,8x |
+| Sprite de 16x16 | 390 ns | 150 ns | 2,6x |
+| Sprite de 64x64 | 5.444 ns | 1.245 ns | 4,4x |
+| Sprite semitransparente de 16x16 | 604 ns | 228 ns | 2,6x |
+| Sprite semitransparente de 64x64 | 8.450 ns | 2.486 ns | 3,4x |
+| Sprite de 16x16, con opacidad | 751 ns | 268 ns | 2,8x |
+| Sprite de 16x16, sumando luz | 839 ns | 197 ns | 4,2x |
+| Rectángulo de 1x1 | 16 ns | 35 ns | 0,5x |
+
+La ventaja viene de trabajar con cuatro píxeles por instrucción, algo que JavaScript no puede hacer. Desaparece cuando no hay nada que agrupar: rellenar todo el lienzo es un empate, porque `fill` ya es nativo, y con píxeles sueltos gana JavaScript puro, porque la llamada cuesta más que el dibujo. Para esos, escribe en `pixels`. Mídelo en tu máquina con `npm run bench`.
+
+## Cómo funciona en un navegador
+
+Los navegadores no conocen Blood, ni lo necesitan. `build.sh` compila el código Blood a WebAssembly, un formato que ejecuta cualquier navegador moderno, y guarda el resultado como texto dentro de `wasm.js`. Quien usa la librería no tiene que instalar Blood; solo lo necesita quien cambie el código Blood.
+
 ## Límites
 
 - No rota ni escala imágenes, y tiene una sola fuente.
