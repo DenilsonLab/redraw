@@ -139,3 +139,7 @@ Esto ejecuta los tests y vuelve a generar las dos páginas en `web/`. Para ejecu
 - Una línea larga que solo se ve en parte recorre también su parte oculta.
 - El navegador debe ser compatible con WebAssembly SIMD.
 - Blood está en una etapa muy temprana (pre-alpha), así que versiones nuevas pueden exigir cambios en el código.
+
+## Licencia
+
+[MIT](LICENSE)

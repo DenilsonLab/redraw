@@ -139,3 +139,7 @@ New to Blood? Start with [LEARNING.md](LEARNING.md).
 - A long line that is only partly on the canvas still walks its hidden part.
 - The browser must support WebAssembly SIMD.
 - Blood is in early pre-alpha, so newer versions may need code changes.
+
+## License
+
+[MIT](LICENSE)
