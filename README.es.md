@@ -10,10 +10,12 @@ Una librería pequeña y rápida para dibujar en 2D usando solo la CPU, escrita 
 
 ## Pruébalo
 
-Descarga el repositorio y abre estos archivos en un navegador. No necesitan servidor ni instalación.
+Juega en línea, en la computadora o el teléfono:
 
-- `web/storm.html`: Redraw Storm. Un botón cambia al dibujo píxel por píxel, para que compares el tiempo en tu propia máquina.
-- `web/index.html`: Blood Bricks, un juego pequeño de romper ladrillos.
+- [**Redraw Storm**](https://denilsonlab.github.io/redraw/web/storm.html). Un botón cambia al dibujo píxel por píxel, para que compares el tiempo en tu propia máquina.
+- [**Blood Bricks**](https://denilsonlab.github.io/redraw/web/index.html), un juego pequeño de romper ladrillos.
+
+También puedes descargar el repositorio y abrir `web/storm.html` o `web/index.html`. No necesitan servidor ni instalación.
 
 ![Blood Bricks: cinco filas de ladrillos de colores, una pelota y una paleta](docs/screenshot.png)
 

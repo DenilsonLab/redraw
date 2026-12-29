@@ -10,10 +10,12 @@ A small, fast 2D drawing library that runs on the CPU, written from scratch in [
 
 ## Try it
 
-Download the repository and open these files in a browser. They need no server or installation.
+Play online, on a computer or a phone:
 
-- `web/storm.html`: Redraw Storm. A button switches to plain per-pixel drawing, so you can compare the time on your own machine.
-- `web/index.html`: Blood Bricks, a small brick-breaking game.
+- [**Redraw Storm**](https://denilsonlab.github.io/redraw/web/storm.html). A button switches to plain per-pixel drawing, so you can compare the time on your own machine.
+- [**Blood Bricks**](https://denilsonlab.github.io/redraw/web/index.html), a small brick-breaking game.
+
+You can also download the repository and open `web/storm.html` or `web/index.html`. They need no server or installation.
 
 ![Blood Bricks: five rows of colored bricks, a ball and a paddle](docs/screenshot.png)
 
