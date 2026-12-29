@@ -18,7 +18,19 @@ pub fn step(mut s: storm.State, mut foes: [storm.Foe], mut shots: [storm.Shot], 
     storm.step(mut s, mut foes, mut shots, mut sparks, mut grid, x, y)
 }
 
+/// Draws rows `top` to `top + rows` of the canvas. Each thread calls it for its own band.
 @export("storm_draw")
-pub fn draw(s: storm.State, foes: [storm.Foe], shots: [storm.Shot], sparks: [storm.Spark], art: [u32], mut px: [u32], fast: u32) {
-    storm.draw(s, foes, shots, sparks, art, mut px, fast != 0)
+pub fn draw(s: storm.State, foes: [storm.Foe], shots: [storm.Shot], sparks: [storm.Spark], art: [u32], mut px: [u32], fast: u32, ahead: f32, top: u32, rows: u32) {
+    let band = redraw.Band { top: top.to_i64(), h: rows.to_i64() }
+    storm.draw(s, foes, shots, sparks, art, mut px, storm.View { ahead: ahead, band: band, fast: fast != 0 })
+}
+
+@export("storm_tuner")
+pub fn tuner(mut t: redraw.Tuner, max: u32) { t = redraw.Tuner.new(max) }
+
+/// Tells the tuner how long a frame took. Returns the threads for the next one.
+@export("storm_tune")
+pub fn tune(mut t: redraw.Tuner, ms: f32) -> u32 {
+    t.record(ms)
+    t.next()
 }

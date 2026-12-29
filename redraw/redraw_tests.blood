@@ -28,3 +28,74 @@ test "a circle may extend past the canvas" {
     circle(mut px, Size { w: 10, h: 10 }, 0, 0, 3, 4)
     assert px[0] == 4 && px[99] == 0
 }
+
+test "a flipped sprite is a mirror image" {
+    let s = Size { w: 6, h: 1 }
+    let img: Vec<u32> = [rgb(1, 0, 0), rgb(2, 0, 0), rgb(3, 0, 0), rgb(4, 0, 0), 0]
+    let px: Vec<u32> = Vec.filled(6, 9u32)
+    sprite_flip(mut px, s, 0, 0, 5, 1, img)
+    assert px[0] == 9 && px[1] == rgb(4, 0, 0) && px[4] == rgb(1, 0, 0) && px[5] == 9
+}
+
+test "text covers the width it announces" {
+    let s = Size { w: 40, h: 12 }
+    let px: Vec<u32> = Vec.filled(480, 0u32)
+    text(mut px, s, 0, 2, 1, "HH", 5)
+    assert text_width("HH", 1) == 11 && text_width("H\nHHH", 2) == 34 && text_width("", 1) == 0
+    // Each H has 17 dots; the last one ends at column 10.
+    assert count(px, 5) == 34 && px[2 * 40 + 10] == 5 && px[2 * 40 + 11] == 0
+}
+
+test "accents, lowercase and unknown characters" {
+    assert glyph('a') == glyph('A') && glyph('ñ').mark != 0 && glyph('ñ').bits == glyph('N').bits
+    assert glyph('中') == glyph('?')
+}
+
+test "bands cover the canvas exactly" {
+    for h: i64 in 1..50 {
+        for n: i64 in 1..9 {
+            let next: i64 = 0
+            for i: i64 in 0..n {
+                let b = band(h, n, i)
+                assert b.top == next && b.h >= 0
+                next += b.h
+            }
+            assert next == h
+        }
+    }
+}
+
+/// Feeds a tuner `frames` frames of a scene that takes `work` ms split between threads, plus
+/// `cost` ms for each extra thread, and `growth` more ms of work per frame. Returns its threads.
+fn settle(mut t: Tuner, frames: u64, work: f32, cost: f32, growth: f32) -> u32 {
+    let now = work
+    for _i: u64 in 0..frames {
+        let n = t.next().to_f32()
+        t.record(now / n + cost * (n - 1.0))
+        now += growth
+    }
+    t.threads
+}
+
+test "the tuner uses one thread for cheap scenes" {
+    let t = Tuner.new(8)
+    assert settle(mut t, 1200, 1.0, 0.2, 0.0) == 1
+}
+
+test "the tuner adds threads to heavy scenes, and removes them when they get cheap" {
+    let t = Tuner.new(8)
+    assert settle(mut t, 600, 40.0, 0.1, 0.0) == 8
+    assert settle(mut t, 2400, 1.0, 0.3, 0.0) == 1
+}
+
+test "a scene that keeps getting heavier doesn't hide the gain" {
+    let t = Tuner.new(2)
+    assert settle(mut t, 200, 5.0, 0.2, 0.05) == 2
+}
+
+test "the tuner rejects threads that cost more than they save, and respects the limit" {
+    let t = Tuner.new(8)
+    assert settle(mut t, 3000, 10.0, 6.0, 0.0) == 1
+    let single = Tuner.new(1)
+    assert settle(mut single, 1200, 40.0, 0.1, 0.0) == 1
+}

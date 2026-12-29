@@ -1,0 +1,132 @@
+/// Text with a built-in 5x7 font: letters, digits, punctuation and the Spanish accents.
+namespace redraw
+
+/// Width of a character and height of a line in font pixels, with the space around them.
+pub const CHAR_W: i64 = 6
+pub const LINE_H: i64 = 10
+
+/// ASCII from the space to `_`: 35 bits each, row by row from the top left.
+const FONT: [u64; 64] = [
+    0x000000000u64, 0x108421004u64, 0x294000000u64, 0x295f57d4au64,  // ! " #
+    0x11f4717c4u64, 0x632222263u64, 0x32544564du64, 0x108000000u64,  // $ % & '
+    0x088842082u64, 0x208210888u64, 0x009575480u64, 0x0084f9080u64,  // ( ) * +
+    0x000003088u64, 0x0000f8000u64, 0x00000018cu64, 0x002222200u64,  // , - . /
+    0x3a33ae62eu64, 0x11842108eu64, 0x3a211111fu64, 0x7c441062eu64,  // 0 1 2 3
+    0x08ca97c42u64, 0x7e1e0862eu64, 0x1910f462eu64, 0x7c2222108u64,  // 4 5 6 7
+    0x3a317462eu64, 0x3a317844cu64, 0x018c03180u64, 0x018c03088u64,  // 8 9 : ;
+    0x088882082u64, 0x001f07c00u64, 0x208208888u64, 0x3a2111004u64,  // < = > ?
+    0x3a216d6aeu64, 0x3a318fe31u64, 0x7a31f463eu64, 0x3a308422eu64,  // @ A B C
+    0x72518c65cu64, 0x7e10f421fu64, 0x7e10f4210u64, 0x3a30bc62fu64,  // D E F G
+    0x4631fc631u64, 0x38842108eu64, 0x1c4210a4cu64, 0x4654c5251u64,  // H I J K
+    0x42108421fu64, 0x4775ac631u64, 0x4639ace31u64, 0x3a318c62eu64,  // L M N O
+    0x7a31f4210u64, 0x3a318d64du64, 0x7a31f5251u64, 0x3e107043eu64,  // P Q R S
+    0x7c8421084u64, 0x46318c62eu64, 0x46318c544u64, 0x4631ad771u64,  // T U V W
+    0x462a22a31u64, 0x463151084u64, 0x7c222221fu64, 0x39084210eu64,  // X Y Z [
+    0x020820820u64, 0x38421084eu64, 0x115100000u64, 0x00000001fu64,  // \ ] ^ _
+]
+
+/// What goes above a letter, in two rows of 5 bits.
+const ACUTE: u64 = 68
+const TILDE: u64 = 434
+const DOTS: u64 = 10
+
+/// A character ready to draw. `mark` is an accent that sits in the two rows above the letter.
+@derive(Copy, Eq, Show)
+pub struct Glyph { bits: u64, mark: u64 }
+
+/// Finds the shape of a character. Lowercase letters look like uppercase, and a character the
+/// font doesn't have becomes `?`.
+pub fn glyph(c: u32) -> Glyph {
+    if c >= 'a' && c <= 'z' { return plain(c - 32) }
+    if c >= ' ' && c <= '_' { return plain(c) }
+    match c {
+        'á' | 'Á' => Glyph { bits: plain('A').bits, mark: ACUTE },
+        'é' | 'É' => Glyph { bits: plain('E').bits, mark: ACUTE },
+        'í' | 'Í' => Glyph { bits: plain('I').bits, mark: ACUTE },
+        'ó' | 'Ó' => Glyph { bits: plain('O').bits, mark: ACUTE },
+        'ú' | 'Ú' => Glyph { bits: plain('U').bits, mark: ACUTE },
+        'ü' | 'Ü' => Glyph { bits: plain('U').bits, mark: DOTS },
+        'ñ' | 'Ñ' => Glyph { bits: plain('N').bits, mark: TILDE },
+        '¿' => Glyph { bits: 0x10044422e, mark: 0 },
+        '¡' => Glyph { bits: 0x100421084, mark: 0 },
+        _ => plain('?'),
+    }
+}
+
+fn plain(c: u32) -> Glyph { Glyph { bits: FONT[(c - 32).to_u64()], mark: 0 } }
+
+/// Width in pixels of the longest line of `s`, to center it or align it to the right.
+pub fn text_width(s: str, scale: i64) -> i64 {
+    let widest: i64 = 0
+    let line: i64 = 0
+    for c in s.chars() {
+        if c == '\n' { line = 0 } else { line += CHAR_W }
+        widest = std.num.max(widest, line)
+    }
+    // The space after the last character doesn't count.
+    std.num.max(widest - 1, 0i64) * scale
+}
+
+/// Text with the top left corner of its letters at (x, y); accents rise 2 * `scale` above. A line
+/// break starts a new line. `scale` is the size of a font pixel.
+pub fn text(mut px: [u32], s: Size, x: i64, y: i64, scale: i64, words: str, color: u32) {
+    if scale < 1 { return }
+    let cx = x
+    let cy = y
+    for c in words.chars() {
+        if c == '\n' {
+            cx = x
+            cy += LINE_H * scale
+        } else {
+            if cx < s.w && cx + 5 * scale > 0 && cy - 2 * scale < s.h && cy + 7 * scale > 0 {
+                let g = glyph(c)
+                if g.mark != 0 { rows(mut px, s, cx, cy - 2 * scale, scale, g.mark, 2, color) }
+                rows(mut px, s, cx, cy, scale, g.bits, 7, color)
+            }
+            cx += CHAR_W * scale
+        }
+    }
+}
+
+/// Draws `count` rows of 5 bits. Small text inside the canvas, the usual case, writes its dots
+/// directly. The rest turns neighboring bits into one wide rectangle.
+fn rows(mut px: [u32], s: Size, x: i64, y: i64, scale: i64, bits: u64, count: u64, color: u32) {
+    let inside = x >= 0 && y >= 0 && x + 5 <= s.w && y + count.to_i64() <= s.h
+    if scale == 1 && inside {
+        dots(mut px, (y * s.w + x).to_u64(), s.w.to_u64(), bits, count, color)
+        return
+    }
+    for row: u64 in 0..count {
+        let line = (bits >> ((count - 1 - row) * 5)) & 31
+        let col: i64 = 0
+        while line != 0 {
+            // Bit 4 is the column on the left. Skip the empty ones, then measure the run.
+            while (line & 16) == 0 {
+                line = (line << 1) & 31
+                col += 1
+            }
+            let from = col
+            while (line & 16) != 0 {
+                line = (line << 1) & 31
+                col += 1
+            }
+            rect(mut px, s, x + from * scale, y + row.to_i64() * scale, (col - from) * scale, scale, color)
+        }
+    }
+}
+
+@overflow(wrap)
+fn dots(mut px: [u32], start: u64, stride: u64, bits: u64, count: u64, color: u32) {
+    let at = start
+    for row: u64 in 0..count {
+        let line = bits >> ((count - 1 - row) * 5)
+        // One bounds check for the whole row.
+        let last = px[at + 4]
+        if (line & 16) != 0 { px[at] = color }
+        if (line & 8) != 0 { px[at + 1] = color }
+        if (line & 4) != 0 { px[at + 2] = color }
+        if (line & 2) != 0 { px[at + 3] = color }
+        px[at + 4] = if (line & 1) != 0 { color } else { last }
+        at += stride
+    }
+}

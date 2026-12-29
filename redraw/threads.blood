@@ -1,0 +1,91 @@
+/// Drawing with several threads. The canvas is cut into horizontal bands and each thread draws the
+/// whole scene into its own band, clipped as usual: `Size { w: w, h: band.h }`, with `band.top`
+/// subtracted from every y. Nothing is shared, so it works with web workers and any thread pool.
+namespace redraw
+
+@derive(Copy, Eq, Show)
+pub struct Band { top: i64, h: i64 }
+
+/// Band `i` of `count` in a canvas of height `h`. Together they cover it with no gap or overlap.
+pub fn band(h: i64, count: i64, i: i64) -> Band {
+    let top = h * i / count
+    Band { top: top, h: h * (i + 1) / count - top }
+}
+
+/// Below this many milliseconds a frame is so cheap that waking other threads isn't worth it.
+const BUSY: f32 = 4.0
+/// Frames measured with each number of threads before a decision.
+const FRAMES: u32 = 30
+/// Decisions to wait before trying again something that didn't help.
+const REST: u32 = 10
+
+/// Chooses how many threads to use from the time frames really take. It starts with one. When
+/// frames are slow it tries twice as many, and from time to time it checks whether half would do.
+/// In a trial it alternates both options frame by frame, so a scene that gets heavier or lighter
+/// meanwhile affects them equally.
+@repr(C) @derive(Copy, Eq, Show)
+pub struct Tuner {
+    threads: u32
+    max: u32
+    /// The number of threads on trial, or 0.
+    trial: u32
+    frames: u32
+    /// Decisions left before the next trial.
+    rest: u32
+    /// 1 if the last trial, with more threads, failed. The next one tries fewer.
+    went_up: u32
+    /// Time spent with `threads`, and with `trial`.
+    spent: f32
+    spent_trial: f32
+}
+
+pub fn Tuner.new(max: u32) -> Tuner {
+    Tuner { threads: 1, max: std.num.max(max, 1u32), trial: 0, frames: 0, rest: 0, went_up: 0, spent: 0.0, spent_trial: 0.0 }
+}
+
+/// How many threads to use for the next frame.
+pub fn Tuner.next(t: Tuner) -> u32 { if t.trial != 0 && t.frames % 2 == 1 { t.trial } else { t.threads } }
+
+/// Records what a frame drawn with `next()` threads took, from its start until every band was ready.
+pub fn Tuner.record(mut t: Tuner, ms: f32) {
+    if t.next() == t.trial { t.spent_trial += ms } else { t.spent += ms }
+    t.frames += 1
+    if t.trial == 0 && t.frames == FRAMES {
+        t.choose_trial(t.spent / FRAMES.to_f32())
+        t.restart()
+    } else if t.trial != 0 && t.frames == FRAMES * 2 {
+        // More threads must save at least 15%. Fewer are welcome if they cost less than 10% extra,
+        // or if the frame is clearly cheap with them anyway.
+        let better = if t.trial > t.threads {
+            t.spent_trial < t.spent * 0.85
+        } else {
+            t.spent_trial < t.spent * 1.1 || t.spent_trial / FRAMES.to_f32() < BUSY * 0.75
+        }
+        if better {
+            // It worked, so the next trial goes on in the same direction.
+            t.threads = t.trial
+            t.went_up = 0
+        } else { t.rest = REST }
+        t.trial = 0
+        t.restart()
+    }
+}
+
+fn Tuner.choose_trial(mut t: Tuner, mean: f32) {
+    let more = mean > BUSY && t.threads * 2 <= t.max
+    if t.rest > 0 {
+        t.rest -= 1
+    } else if more && (t.went_up == 0 || t.threads == 1) {
+        t.trial = t.threads * 2
+        t.went_up = 1
+    } else if t.threads > 1 {
+        t.trial = t.threads / 2
+        t.went_up = 0
+    }
+}
+
+fn Tuner.restart(mut t: Tuner) {
+    t.frames = 0
+    t.spent = 0.0
+    t.spent_trial = 0.0
+}

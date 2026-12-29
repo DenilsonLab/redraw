@@ -23,11 +23,12 @@ const DEAD: u32 = 3
 
 const FOE_R: f32 = 6.0
 const SHOT_R: f32 = 3.0
-const SHIP_SPEED: f32 = 4.0
+const SHIP_SPEED: f32 = 7.0
 const SPARK_LIFE: u32 = 64
 const LIVES: u32 = 5
 
 /// `phase`: 0 ready, 1 playing, 2 over. `shield` counts the steps left without taking damage.
+/// `vx` and `vy` are what the ship moved in the last step.
 @repr(C) @derive(Copy, Eq, Show)
 pub struct State {
     foes: u32
@@ -43,6 +44,8 @@ pub struct State {
     y: f32
     aim_x: f32
     aim_y: f32
+    vx: f32
+    vy: f32
 }
 
 /// `next` links the foes that share a grid cell.
@@ -59,6 +62,7 @@ pub fn fresh(seed: u32) -> State {
     State {
         foes: 0, shots: 0, sparks: 0, score: 0, lives: LIVES, phase: 0, tick: 0, shield: 0,
         seed: seed, x: WF / 2.0, y: HF / 2.0, aim_x: 1.0, aim_y: 0.0,
+        vx: 0.0, vy: 0.0,
     }
 }
 
@@ -86,6 +90,8 @@ fn move_ship(mut s: State, to_x: f32, to_y: f32) {
     let dx = to_x - s.x
     let dy = to_y - s.y
     let far = (dx * dx + dy * dy).sqrt()
+    let old_x = s.x
+    let old_y = s.y
     if far > SHIP_SPEED {
         s.x += dx / far * SHIP_SPEED
         s.y += dy / far * SHIP_SPEED
@@ -95,6 +101,8 @@ fn move_ship(mut s: State, to_x: f32, to_y: f32) {
     }
     s.x = std.num.clamp(s.x, 8.0, WF - 8.0)
     s.y = std.num.clamp(s.y, 8.0, HF - 8.0)
+    s.vx = s.x - old_x
+    s.vy = s.y - old_y
 }
 
 /// Foes enter from just outside the edges, more of them per step as time goes by.

@@ -62,36 +62,61 @@ pub fn paint(mut art: [u32]) {
     glow(mut art, HALO_AT, HALO, 2, 255)
 }
 
-/// Draws a frame with `redraw`, or with `naive` to compare. Both give the same picture.
-pub fn draw(s: State, foes: [Foe], shots: [Shot], sparks: [Spark], art: [u32], mut px: [u32], fast: bool) {
-    let size = redraw.Size { w: W, h: H }
+/// How to draw a frame. `ahead` goes from 0 (the previous step) to 1 (the last one): screens rarely
+/// refresh in time with the steps, and drawing in between keeps the movement smooth. `band` is the
+/// part of the canvas to draw. `fast` picks `redraw` or `naive`; both give the same picture.
+@derive(Copy)
+pub struct View { ahead: f32, band: redraw.Band, fast: bool }
+
+/// Draws a frame, or a band of it, into `px`.
+pub fn draw(s: State, foes: [Foe], shots: [Shot], sparks: [Spark], art: [u32], mut px: [u32], v: View) {
+    let fast = v.fast
+    let top = v.band.top
+    let size = redraw.Size { w: W, h: v.band.h }
     let ink = redraw.rgb(238, 240, 245)
     let back = redraw.rgb(16, 19, 30)
+    // How much of the last movement to undo. Only sparks move when nobody is playing.
+    let undo = 1.0 - v.ahead
+    let still = if s.phase == 1 { undo } else { 0.0 }
     if fast { redraw.clear(mut px, back) } else { naive.clear(mut px, back) }
     for i: u64 in 0..s.sparks.to_u64() {
         let p = sparks[i]
         let level = std.num.min(p.life.to_u64() / 6, LEVELS - 1)
         let at = GLOWS + (p.kind.to_u64() * LEVELS + level) * GLOW_LEN
-        add(mut px, size, p.x.to_i64() - GLOW / 2, p.y.to_i64() - GLOW / 2, GLOW, art[at..at + GLOW_LEN], fast)
+        let x = (p.x - p.vx * undo).to_i64() - GLOW / 2
+        let y = (p.y - p.vy * undo).to_i64() - GLOW / 2 - top
+        add(mut px, size, x, y, GLOW, art[at..at + GLOW_LEN], fast)
     }
     for i: u64 in 0..s.foes.to_u64() {
         let f = foes[i]
         let at = f.kind.to_u64() * FOE_LEN
         let img = art[at..at + FOE_LEN]
-        let x = f.x.to_i64() - FOE / 2
-        let y = f.y.to_i64() - FOE / 2
+        let x = (f.x - f.vx * still).to_i64() - FOE / 2
+        let y = (f.y - f.vy * still).to_i64() - FOE / 2 - top
         if fast { redraw.sprite(mut px, size, x, y, FOE, FOE, img) } else { naive.sprite(mut px, size, x, y, FOE, FOE, img) }
     }
     for i: u64 in 0..s.shots.to_u64() {
-        add(mut px, size, shots[i].x.to_i64() - HALO / 2, shots[i].y.to_i64() - HALO / 2, HALO, art[HALO_AT..ART], fast)
+        let x = (shots[i].x - shots[i].vx * still).to_i64() - HALO / 2
+        let y = (shots[i].y - shots[i].vy * still).to_i64() - HALO / 2 - top
+        add(mut px, size, x, y, HALO, art[HALO_AT..ART], fast)
     }
     // The ship blinks while it can't be hurt.
     if s.phase != 2 && s.shield / 6 % 2 == 0 {
-        disc(mut px, size, s.x.to_i64(), s.y.to_i64(), 7, ink, fast)
-        disc(mut px, size, s.x.to_i64(), s.y.to_i64(), 4, back, fast)
+        let x = (s.x - s.vx * still).to_i64()
+        let y = (s.y - s.vy * still).to_i64() - top
+        disc(mut px, size, x, y, 7, ink, fast)
+        disc(mut px, size, x, y, 4, back, fast)
     }
-    for i: i64 in 0..s.lives.to_i64() { disc(mut px, size, 14 + i * 14, 14, 5, redraw.rgb(232, 72, 85), fast) }
-    redraw.number(mut px, size, W - 10, 8, 3, s.score, ink)
+    for i: i64 in 0..s.lives.to_i64() { disc(mut px, size, 14 + i * 14, 14 - top, 5, redraw.rgb(232, 72, 85), fast) }
+    redraw.number(mut px, size, W - 10, 8 - top, 3, s.score, ink)
+    if s.phase == 0 { title(mut px, size, 90 - top, "REDRAW STORM", ink, fast) }
+    if s.phase == 2 { title(mut px, size, 150 - top, "GAME OVER", ink, fast) }
+}
+
+/// Large text in the middle of the canvas.
+fn title(mut px: [u32], size: redraw.Size, y: i64, words: str, color: u32, fast: bool) {
+    let x = (W - redraw.text_width(words, 5)) / 2
+    if fast { redraw.text(mut px, size, x, y, 5, words, color) } else { naive.text(mut px, size, x, y, 5, words, color) }
 }
 
 fn add(mut px: [u32], size: redraw.Size, x: i64, y: i64, side: i64, img: [u32], fast: bool) {

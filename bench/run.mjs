@@ -11,7 +11,8 @@ if (!px || !img) throw Error("out of memory");
 const tests = [
   ["clear 640x360", 0, 16, 200], ["rect 4x4", 1, 4, 20000], ["rect 16x16", 1, 16, 20000], ["rect 64x64", 1, 64, 5000],
   ["circle 8 px", 2, 8, 20000], ["circle 32 px", 2, 32, 10000], ["line up to 64 px", 3, 64, 20000],
-  ["sprite 16x16", 4, 16, 20000], ["sprite_add 8x8", 5, 8, 20000], ["sprite_add 16x16", 5, 16, 20000],
+  ["sprite 16x16", 4, 16, 20000], ["sprite_flip 16x16", 5, 16, 20000], ["text, 12 characters, scale 1", 6, 4, 5000],
+  ["text, 12 characters, scale 3", 6, 16, 5000], ["sprite_add 8x8", 7, 8, 20000], ["sprite_add 16x16", 7, 16, 20000],
 ];
 // Alternates both versions and keeps the median, so a hiccup of the machine doesn't decide.
 const time = (kind, size, count, fast) => {

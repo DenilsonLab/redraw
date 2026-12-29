@@ -6,7 +6,11 @@ const RECT: u32 = 1
 const CIRCLE: u32 = 2
 const LINE: u32 = 3
 const SPRITE: u32 = 4
-pub const KINDS: u32 = 6
+const FLIP: u32 = 5
+const TEXT: u32 = 6
+pub const KINDS: u32 = 8
+
+const WORDS: str = "Año: ¿12?\nOK!"
 
 /// Small, repeatable random numbers.
 pub fn next(mut seed: u32) -> u32 {
@@ -26,7 +30,7 @@ pub fn dot(mut img: [u32], size: i64) {
         for x: i64 in 0..size {
             let d = (x - r) * (x - r) + (y - r) * (y - r)
             let light = std.num.max(255 - d * 255 / (r * r + 1), 0i64).to_u32()
-            img[(y * size + x).to_u64()] = if light == 0 { 0 } else { redraw.rgb(light, light / 2, light / 4) }
+            img[(y * size + x).to_u64()] = if light == 0 { 0 } else { redraw.rgb(light, light / 2, x.to_u32()) }
         }
     }
 }
@@ -51,6 +55,11 @@ pub fn draw(mut px: [u32], w: i64, h: i64, img: [u32], size: i64, kind: u32, cou
             if fast == 1 { redraw.line(mut px, s, x, y, bx, by, color) } else { naive.line(mut px, s, x, y, bx, by, color) }
         } else if kind == SPRITE {
             if fast == 1 { redraw.sprite(mut px, s, x, y, size, size, img) } else { naive.sprite(mut px, s, x, y, size, size, img) }
+        } else if kind == FLIP {
+            if fast == 1 { redraw.sprite_flip(mut px, s, x, y, size, size, img) } else { naive.sprite_flip(mut px, s, x, y, size, size, img) }
+        } else if kind == TEXT {
+            let scale = size / 8 + 1
+            if fast == 1 { redraw.text(mut px, s, x, y, scale, WORDS, color) } else { naive.text(mut px, s, x, y, scale, WORDS, color) }
         } else {
             if fast == 1 { redraw.sprite_add(mut px, s, x, y, size, size, img) } else { naive.sprite_add(mut px, s, x, y, size, size, img) }
         }

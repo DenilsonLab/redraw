@@ -67,6 +67,34 @@ pub fn sprite(mut px: [u32], s: redraw.Size, x: i64, y: i64, w: i64, h: i64, img
     }
 }
 
+pub fn sprite_flip(mut px: [u32], s: redraw.Size, x: i64, y: i64, w: i64, h: i64, img: [u32]) {
+    for row: i64 in 0..h {
+        for col: i64 in 0..w {
+            let c = img[(row * w + (w - 1 - col)).to_u64()]
+            if (c >> 24) != 0 { pixel(mut px, s, x + col, y + row, c) }
+        }
+    }
+}
+
+/// Visits every dot of every character, in blocks of `scale` x `scale` pixels.
+pub fn text(mut px: [u32], s: redraw.Size, x: i64, y: i64, scale: i64, words: str, color: u32) {
+    let cx = x
+    let cy = y
+    for c in words.chars() {
+        if c == '\n' {
+            cx = x
+            cy += redraw.LINE_H * scale
+        } else {
+            let g = redraw.glyph(c)
+            for dot: i64 in 0..45 {
+                let on = if dot < 10 { (g.mark >> (9 - dot).to_u64()) & 1 } else { (g.bits >> (44 - dot).to_u64()) & 1 }
+                if on == 1 { rect(mut px, s, cx + dot % 5 * scale, cy + (dot / 5 - 2) * scale, scale, scale, color) }
+            }
+            cx += redraw.CHAR_W * scale
+        }
+    }
+}
+
 pub fn sprite_add(mut px: [u32], s: redraw.Size, x: i64, y: i64, w: i64, h: i64, img: [u32]) {
     for row: i64 in 0..h {
         for col: i64 in 0..w {

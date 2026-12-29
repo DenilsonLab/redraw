@@ -38,8 +38,10 @@ WebAssembly.instantiate(bytes,{}).then(({instance})=>{
   addEventListener('keyup',v=>{keys[v.key]=0});
   addEventListener('blur',()=>{keys.ArrowLeft=keys.ArrowRight=0});
   const loop=now=>{
-    acc=Math.min(acc+now-last,100);last=now;
-    while(acc>=1000/60){
+    // Screens near 60 Hz get exactly one step per refresh, so small timing errors don't show.
+    let dt=now-last;last=now;if(Math.abs(dt-1000/60)<2)dt=1000/60;
+    acc=Math.min(acc+dt,100);
+    while(acc>=1000/60-1e-6){
       acc-=1000/60;
       let dir=(keys.ArrowRight?1:0)-(keys.ArrowLeft?1:0);
       if(target!==null){const d=target-paddle();dir=Math.abs(d)<3?0:Math.sign(d)}

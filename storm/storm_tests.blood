@@ -19,7 +19,8 @@ fn play(mut w: World, steps: u64) {
 }
 
 test "the sizes the page allocates match" {
-    assert std.mem.size_of<State>() == 52
+    assert std.mem.size_of<State>() == 60
+    assert std.mem.size_of<redraw.Tuner>() == 32
     assert std.mem.size_of<Foe>() == 24
     assert std.mem.size_of<Shot>() == 16
     assert std.mem.size_of<Spark>() == 24
@@ -42,14 +43,21 @@ test "a ship that never moves loses, and nothing exceeds its slice" {
     assert w.s.sparks == 0
 }
 
-test "both renderers draw the same frame" {
+test "every renderer and number of bands draws the same frame" {
     let w = world()
     play(mut w, 900)
     let art: Vec<u32> = Vec.filled(ART, 0u32)
     paint(mut art)
-    let a: Vec<u32> = Vec.filled((W * H).to_u64(), 0u32)
-    let b: Vec<u32> = Vec.filled((W * H).to_u64(), 0u32)
-    draw(w.s, w.foes, w.shots, w.sparks, art, mut a, true)
-    draw(w.s, w.foes, w.shots, w.sparks, art, mut b, false)
-    assert a == b
+    let whole: Vec<u32> = Vec.filled((W * H).to_u64(), 0u32)
+    let all = redraw.Band { top: 0, h: H }
+    draw(w.s, w.foes, w.shots, w.sparks, art, mut whole, View { ahead: 0.4, band: all, fast: false })
+    for count: i64 in 1..6 {
+        for i: i64 in 0..count {
+            let b = redraw.band(H, count, i)
+            let part: Vec<u32> = Vec.filled((W * b.h).to_u64(), 0u32)
+            draw(w.s, w.foes, w.shots, w.sparks, art, mut part, View { ahead: 0.4, band: b, fast: true })
+            let from = (b.top * W).to_u64()
+            for at: u64 in 0..part.len() { assert part[at] == whole[from + at] }
+        }
+    }
 }

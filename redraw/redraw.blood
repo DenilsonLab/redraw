@@ -121,6 +121,7 @@ pub fn line(mut px: [u32], s: Size, ax: i64, ay: i64, bx: i64, by: i64, color: u
 struct Clip { to: u64, from: u64, w: u64, h: u64 }
 
 @inline(always)
+@overflow(trap)
 fn clip(s: Size, x: i64, y: i64, w: i64, h: i64) -> Option<Clip> {
     let x0 = std.num.max(x, 0i64)
     let y0 = std.num.max(y, 0i64)
@@ -137,6 +138,7 @@ fn clip(s: Size, x: i64, y: i64, w: i64, h: i64) -> Option<Clip> {
 
 /// Copies a `w` x `h` image with its top left corner at (x, y). Pixels with alpha 0 are skipped;
 /// any other alpha counts as opaque.
+@overflow(wrap)
 pub fn sprite(mut px: [u32], s: Size, x: i64, y: i64, w: i64, h: i64, img: [u32]) {
     let .Some(c) = clip(s, x, y, w, h) else { return }
     let zero = std.simd.u32x4.splat(0)
@@ -144,15 +146,47 @@ pub fn sprite(mut px: [u32], s: Size, x: i64, y: i64, w: i64, h: i64, img: [u32]
     let to = c.to
     let from = c.from
     for _row: u64 in 0..c.h {
+        let src = img[from..from + c.w]
         let i: u64 = 0
         while i + 4 <= c.w {
-            let new = std.simd.u32x4.load_slice(img, from + i)
+            let new = std.simd.u32x4.load_slice(src, i)
             let old = std.simd.u32x4.load_slice(px, to + i)
             std.simd.u32x4.store_slice(std.simd.u32x4.select((new & alpha) == zero, old, new), mut px, to + i)
             i += 4
         }
         while i < c.w {
-            let new = img[from + i]
+            let new = src[i]
+            if (new >> 24) != 0 { px[to + i] = new }
+            i += 1
+        }
+        to += s.w.to_u64()
+        from += w.to_u64()
+    }
+}
+
+/// `sprite` mirrored left to right, so one image serves for both directions.
+@overflow(wrap)
+pub fn sprite_flip(mut px: [u32], s: Size, x: i64, y: i64, w: i64, h: i64, img: [u32]) {
+    let .Some(c) = clip(s, x, y, w, h) else { return }
+    let zero = std.simd.u32x4.splat(0)
+    let alpha = std.simd.u32x4.splat(0xff000000)
+    let backwards = std.simd.u8x16.from_array([12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3])
+    let to = c.to
+    // `clip` counts the columns hidden on the left. In the mirror they are the last of each row.
+    let hidden = std.num.max(-x, 0i64).to_u64()
+    let from = c.from - hidden + (w.to_u64() - hidden - c.w)
+    for _row: u64 in 0..c.h {
+        let src = img[from..from + c.w]
+        let i: u64 = 0
+        while i + 4 <= c.w {
+            let read = std.simd.u32x4.load_slice(src, c.w - 4 - i)
+            let new = as_colors(std.simd.u8x16.swizzle(as_bytes(read), backwards))
+            let old = std.simd.u32x4.load_slice(px, to + i)
+            std.simd.u32x4.store_slice(std.simd.u32x4.select((new & alpha) == zero, old, new), mut px, to + i)
+            i += 4
+        }
+        while i < c.w {
+            let new = src[c.w - 1 - i]
             if (new >> 24) != 0 { px[to + i] = new }
             i += 1
         }
@@ -163,19 +197,21 @@ pub fn sprite(mut px: [u32], s: Size, x: i64, y: i64, w: i64, h: i64, img: [u32]
 
 /// Adds an image to what is already there, channel by channel and stopping at 255. Black adds
 /// nothing, so a bright dot that fades to black becomes a glow. Alpha is ignored.
+@overflow(wrap)
 pub fn sprite_add(mut px: [u32], s: Size, x: i64, y: i64, w: i64, h: i64, img: [u32]) {
     let .Some(c) = clip(s, x, y, w, h) else { return }
     let to = c.to
     let from = c.from
     for _row: u64 in 0..c.h {
+        let src = img[from..from + c.w]
         let i: u64 = 0
         while i + 4 <= c.w {
-            let sum = add4(std.simd.u32x4.load_slice(px, to + i), std.simd.u32x4.load_slice(img, from + i))
+            let sum = add4(std.simd.u32x4.load_slice(px, to + i), std.simd.u32x4.load_slice(src, i))
             std.simd.u32x4.store_slice(sum, mut px, to + i)
             i += 4
         }
         while i < c.w {
-            px[to + i] = add1(px[to + i], img[from + i])
+            px[to + i] = add1(px[to + i], src[i])
             i += 1
         }
         to += s.w.to_u64()
@@ -194,19 +230,25 @@ fn add1(a: u32, b: u32) -> u32 {
     0xff000000u32 | ((rb | (rb_over - (rb_over >> 8))) & 0xff00ff) | ((g | (g_over - (g_over >> 8))) & 0xff00)
 }
 
-/// `add1` for four pixels at once.
+/// `add1` for four pixels at once: sixteen channels with a single saturating add. Blood can't
+/// reinterpret a vector of `u32` as bytes, so it goes through a small array that the compiler removes.
 @inline(always)
 fn add4(a: simd<u32, 4>, b: simd<u32, 4>) -> simd<u32, 4> {
-    let rb_bits = std.simd.u32x4.splat(0xff00ff)
-    let g_bits = std.simd.u32x4.splat(0xff00)
-    let eight = std.simd.u32x4.splat(8)
-    let rb = (a & rb_bits) + (b & rb_bits)
-    let g = (a & g_bits) + (b & g_bits)
-    let rb_over = rb & std.simd.u32x4.splat(0x1000100)
-    let g_over = g & std.simd.u32x4.splat(0x10000)
-    let rb_sum = (rb | (rb_over - (rb_over >> eight))) & rb_bits
-    let g_sum = (g | (g_over - (g_over >> eight))) & g_bits
-    std.simd.u32x4.splat(0xff000000) | rb_sum | g_sum
+    std.simd.u32x4.splat(0xff000000) | as_colors(std.simd.u8x16.sat_add(as_bytes(a), as_bytes(b)))
+}
+
+@inline(always)
+fn as_bytes(v: simd<u32, 4>) -> simd<u8, 16> {
+    let bytes: [u8; 16] = [0; 16]
+    std.simd.u32x4.store(v, mut bytes, 0)
+    std.simd.u8x16.load(bytes, 0)
+}
+
+@inline(always)
+fn as_colors(v: simd<u8, 16>) -> simd<u32, 4> {
+    let bytes: [u8; 16] = [0; 16]
+    std.simd.u8x16.store(v, mut bytes, 0)
+    std.simd.u32x4.load(bytes, 0)
 }
 
 /// 3x5 digits: 15 bits each, row by row from the top left.

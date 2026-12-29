@@ -12,7 +12,7 @@ A small, fast 2D drawing library that runs on the CPU, written from scratch in [
 
 Play online, on a computer or a phone:
 
-- [**Redraw Storm**](https://denilsonlab.github.io/redraw/web/storm.html). A button switches to plain per-pixel drawing, so you can compare the time on your own machine.
+- [**Redraw Storm**](https://denilsonlab.github.io/redraw/web/storm.html). You can switch to plain per-pixel drawing and choose the number of threads, to compare the time on your own machine.
 - [**Blood Bricks**](https://denilsonlab.github.io/redraw/web/index.html), a small brick-breaking game.
 
 You can also download the repository and open `web/storm.html` or `web/index.html`. They need no server or installation.
@@ -74,10 +74,25 @@ All of them take `mut px` first. Everything except `clear` also takes the `Size`
 | `circle(px, size, cx, cy, r, color)` | A filled circle |
 | `line(px, size, ax, ay, bx, by, color)` | A line, both ends included |
 | `sprite(px, size, x, y, w, h, img)` | An image. Pixels with alpha 0 are skipped |
+| `sprite_flip(px, size, x, y, w, h, img)` | The same image mirrored left to right |
 | `sprite_add(px, size, x, y, w, h, img)` | An image added to what is there, for light and glow |
+| `text(px, size, x, y, scale, words, color)` | Text, with `\n` for a new line. `text_width(words, scale)` tells its width |
 | `number(px, size, right, y, scale, value, color)` | A number, aligned to the right |
 
 An image is a `[u32]` slice of `w * h` colors, row by row.
+
+The font has capital letters, digits, punctuation and the Spanish accents (`Ñ`, `Á`, `¿`...). Lowercase letters are drawn as capitals. Accents rise above the letter, so leave `2 * scale` pixels free above the first line.
+
+### Threads
+
+Redraw can split a frame into horizontal bands, one per thread. Each thread draws the whole scene into its own band, and clipping discards the rest.
+
+- `band(h, count, i)` gives the `top` and height `h` of band `i`. Draw with `Size { w: w, h: band.h }` and subtract `band.top` from every y.
+- `Tuner` decides how many threads to use. Call `next()` to know how many the next frame gets, and `record(ms)` with the time it took.
+
+The tuner starts with one thread. If a frame takes over 4 ms, it tries twice as many, alternating both options frame by frame, and keeps the change only if it saves at least 15%. It also checks from time to time whether fewer would do. Light scenes stay on one thread, because waking others costs more than it saves.
+
+You provide the threads. Storm uses web workers, each with its own copy of the module and its own memory, so it needs no special server headers: see `web/storm.template.html`.
 
 ## What makes it fast
 
@@ -85,8 +100,9 @@ An image is a `[u32]` slice of `w * h` colors, row by row.
 2. **Four pixels per instruction.** Rows are filled with 128-bit SIMD. The last store overlaps the previous one instead of looping over leftovers.
 3. **Circles are rows.** Instead of testing every pixel of the square around it, a circle works out the width of each row and fills it. It needs no square roots.
 4. **Sprites without branches.** Transparent pixels are chosen with a SIMD mask, not an `if` per pixel.
-5. **Glow with whole numbers.** `sprite_add` adds red and blue in a single operation and stops at 255 with a bit mask.
+5. **Glow in one instruction.** `sprite_add` adds the 16 channels of four pixels at once, stopping at 255.
 6. **No allocations.** Nothing is created or freed while drawing.
+7. **Threads only when they pay.** See [Threads](#threads).
 
 The game helps too: living things are packed together in memory, and a 16-pixel grid means each shot checks only the enemies next to it.
 
@@ -96,18 +112,25 @@ Time per call against `naive/`, the obvious version that visits and checks every
 
 | Operation | Per pixel | Redraw | Speedup |
 |---|---:|---:|---:|
-| `clear` 640x360 | 15.5 µs | 15.8 µs | 1.0x |
-| `rect` 4x4 | 34 ns | 17 ns | 2.0x |
-| `rect` 16x16 | 271 ns | 66 ns | 4.1x |
-| `rect` 64x64 | 2,815 ns | 434 ns | 6.5x |
-| `circle` 8 px wide | 485 ns | 110 ns | 4.4x |
-| `circle` 32 px wide | 5,814 ns | 417 ns | 14.0x |
-| `line` up to 64 px | 313 ns | 188 ns | 1.7x |
-| `sprite` 16x16 | 501 ns | 115 ns | 4.4x |
-| `sprite_add` 8x8 | 288 ns | 88 ns | 3.3x |
-| `sprite_add` 16x16 | 1,001 ns | 262 ns | 3.8x |
+| `clear` 640x360 | 15.6 µs | 16.3 µs | 1.0x |
+| `rect` 4x4 | 36 ns | 18 ns | 2.0x |
+| `rect` 16x16 | 278 ns | 68 ns | 4.1x |
+| `rect` 64x64 | 3,381 ns | 488 ns | 6.9x |
+| `circle` 8 px wide | 746 ns | 188 ns | 4.0x |
+| `circle` 32 px wide | 6,125 ns | 443 ns | 13.8x |
+| `line` up to 64 px | 331 ns | 203 ns | 1.6x |
+| `sprite` 16x16 | 528 ns | 106 ns | 5.0x |
+| `sprite_flip` 16x16 | 789 ns | 172 ns | 4.6x |
+| `text`, 12 characters, scale 1 | 2,293 ns | 381 ns | 6.0x |
+| `text`, 12 characters, scale 3 | 4,153 ns | 2,680 ns | 1.5x |
+| `sprite_add` 8x8 | 364 ns | 51 ns | 7.2x |
+| `sprite_add` 16x16 | 1,408 ns | 148 ns | 9.5x |
 
 WebAssembly in Node 22, Intel Xeon at 2.30 GHz, Blood 0.0.26, median of 21 runs. Shapes are at random positions, some cut by the edges. `clear` doesn't improve because the compiler already turned the original loop into SIMD. Repeat it with `node bench/run.mjs` after building.
+
+### Threads in practice
+
+Storm is light enough for one thread. With its drawing repeated 24 times per frame to make it heavy, frames took about 9 ms with one thread and 6 ms with two on the same server. Four threads were no faster than two: copying the scene and waiting for the slowest band cancel the gain.
 
 The tests draw thousands of random shapes with both versions and require identical pixels.
 
@@ -133,8 +156,8 @@ New to Blood? Start with [LEARNING.md](LEARNING.md).
 
 ## Limitations
 
-- Drawing runs on one CPU thread. It suits pixel-art canvases; the cost grows with the number of pixels.
-- There is no text beyond digits, no rotation or scaling, and no partial transparency other than `sprite_add`.
+- Drawing runs on the CPU. It suits pixel-art canvases; the cost grows with the number of pixels.
+- There is a single font, no rotation or scaling of images, and no partial transparency other than `sprite_add`.
 - Coordinates and sizes must stay in a sensible range (millions are fine). Extreme values overflow, which stops the program.
 - A long line that is only partly on the canvas still walks its hidden part.
 - The browser must support WebAssembly SIMD.

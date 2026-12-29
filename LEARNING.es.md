@@ -9,6 +9,7 @@ Lee el código en este orden:
 3. `redraw/redraw_tests.blood` y `bench/bench_tests.blood`: cómo se prueban.
 4. `bricks/bricks.blood` y `bricks/web.blood`: un juego pequeño y su conexión con la página.
 5. `storm/storm.blood` y `storm/art.blood`: un juego más grande.
+6. `redraw/text.blood` y `redraw/threads.blood`: la fuente, y cómo se elige la cantidad de hilos.
 
 ## Cómo llega un fotograma a la pantalla
 
@@ -17,7 +18,7 @@ Lee el código en este orden:
 3. `draw` escribe colores en el slice de píxeles. El píxel (x, y) está en la posición `y * ancho + x`.
 4. La página copia esos píxeles al canvas con `putImageData`.
 
-La velocidad del juego no depende de la pantalla: si es lenta, se dan varios pasos por cada dibujo.
+La velocidad del juego no depende de la pantalla: si es lenta, se dan varios pasos por cada dibujo. Storm también dibuja posiciones intermedias entre dos pasos, para que el movimiento se vea fluido en cualquier pantalla.
 
 ## Qué observar en el lenguaje
 
@@ -36,7 +37,7 @@ La velocidad del juego no depende de la pantalla: si es lenta, se dan varios pas
 1. **Calentamiento:** cambia el ancho de la paleta, la velocidad de la pelota y los colores de las filas en `bricks`.
 2. **`redraw.outline`:** dibuja el borde de un rectángulo usando `line`. Escribe primero su test.
 3. **`redraw.triangle`:** rellena un triángulo fila por fila con `span`. Es la base del dibujo en 3D.
-4. **`redraw.sprite_flip`:** dibuja un sprite reflejado de izquierda a derecha. Escribe primero la versión simple en `naive` y luego compara ambas en `bench`.
+4. **`redraw.sprite_flip_y`:** dibuja un sprite de cabeza. Escribe primero la versión simple en `naive` y luego compara ambas en `bench`.
 5. **Ladrillos más duros:** haz que algunos resistan dos golpes. El `u64` que guarda los ladrillos usa un bit para cada uno, así que necesitarás otra forma de guardarlos.
 6. **Prueba de carga:** sube los límites de `storm.blood` (y los de `web/storm.template.html`) hasta que un fotograma tarde 16 ms en tu máquina.
 7. **Un tercer juego:** crea Snake o Pong con `redraw`, sin cambiar la librería solo para ese juego.

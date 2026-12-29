@@ -13,13 +13,14 @@ canvas:focus-visible{outline:3px solid #f9c846;outline-offset:3px}
 #msg{min-height:1.5em;margin:12px 0 0;font-weight:600;color:#f9c846}
 p{margin:4px 0 0}
 a{color:#f9c846}
-#stats{display:grid;grid-template-columns:repeat(4,1fr);gap:4px 16px;margin:12px 0 0}
+#stats{display:grid;grid-template-columns:repeat(5,1fr);gap:4px 16px;margin:12px 0 0}
 #stats div{display:flex;flex-direction:column-reverse}
 dt{color:#a9afc3;font-size:14px}
 dd{margin:0;font-size:20px;font-weight:600;font-variant-numeric:tabular-nums}
-button{font:inherit;color:inherit;background:#232840;border:2px solid #3c4258;border-radius:6px;padding:8px 14px;min-height:44px;margin:12px 0 4px;cursor:pointer}
-button:hover{border-color:#f9c846}
-button:focus-visible{outline:3px solid #f9c846;outline-offset:3px}
+button,select{font:inherit;color:inherit;background:#232840;border:2px solid #3c4258;border-radius:6px;padding:8px 14px;min-height:44px;cursor:pointer}
+button:hover,select:hover{border-color:#f9c846}
+button:focus-visible,select:focus-visible{outline:3px solid #f9c846;outline-offset:3px}
+#tools{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;margin:12px 0 4px}
 @media(max-width:560px){#stats{grid-template-columns:repeat(2,1fr)}}
 </style></head><body><main>
 <h1>Redraw Storm</h1>
@@ -27,71 +28,145 @@ button:focus-visible{outline:3px solid #f9c846;outline-offset:3px}
 <p id="msg" role="status">Loading…</p>
 <p>The ship fires by itself. Move the pointer or drag to dodge, or use the arrow keys. Space starts the game.</p>
 <dl id="stats">
-<div><dt>CPU time per frame</dt><dd id="ms">–</dd></div>
-<div><dt>Share of a 60 fps frame</dt><dd id="load">–</dd></div>
+<div><dt>Time per frame</dt><dd id="ms">–</dd></div>
+<div><dt>Longest frame gap</dt><dd id="gap">–</dd></div>
 <div><dt>Moving things</dt><dd id="count">–</dd></div>
 <div><dt>Frames per second</dt><dd id="fps">–</dd></div>
+<div><dt>Threads in use</dt><dd id="used">–</dd></div>
 </dl>
-<button id="mode" type="button">Switch to per-pixel drawing</button>
+<div id="tools"><button id="mode" type="button">Switch to per-pixel drawing</button>
+<label>Threads: <select id="threads"><option value="0">Automatic</option></select></label></div>
 <p id="modeinfo">Drawing with Redraw. Switch to the obvious per-pixel code to compare the time: the picture stays the same.</p>
 <p><a href="index.html">Play Blood Bricks</a>, the smaller game made with the same library.</p>
 </main><script>{
-const $=id=>document.getElementById(id),msg=$('msg'),c=$('c'),ctx=c.getContext('2d');
+const $=id=>document.getElementById(id),msg=$('msg'),c=$('c'),ctx=c.getContext('2d',{alpha:false});
 const bytes=Uint8Array.from(atob('__WASM__'),x=>x.charCodeAt(0));
 const TXT=['Tap or press space to start','','Game over. Tap or press space to play again'];
-WebAssembly.instantiate(bytes,{}).then(({instance})=>{
-  const e=instance.exports, W=640, H=360, N=W*H;
+// Counts and sizes in bytes match the constants and structs in storm.blood (its tests check them).
+const W=640,H=360,STEP=1000/60,ART=2299,STATE=60,LISTS=[[3000,24],[1500,16],[20000,24]];
+
+// Everything needed to draw. The page and every worker have one, each with its own memory.
+const painter=e=>{
   if(e.__wasm_call_ctors)e.__wasm_call_ctors();
   const alloc=n=>{const p=e.blood_alloc(n,16)>>>0;if(!p)throw Error('out of memory');return p};
-  // Counts and sizes in bytes match the constants and structs in storm.blood (its tests check them).
-  const FOES=3000,SHOTS=1500,SPARKS=20000,CELLS=920,ART=2299;
-  const st=alloc(52),foes=alloc(FOES*24),shots=alloc(SHOTS*16),sparks=alloc(SPARKS*24),grid=alloc(CELLS*4),art=alloc(ART*4),px=alloc(N*4);
+  const st=alloc(STATE),lists=LISTS.map(([n,size])=>alloc(n*size)),art=alloc(ART*4),px=alloc(W*H*4);
   e.storm_paint(art,ART);
+  const args=[st,...lists.flatMap((p,i)=>[p,LISTS[i][0]])];
+  return {st,args,alloc,
+    // The state and the living things only: the rest of each list is unused.
+    save(){const m=e.memory.buffer,n=new Uint32Array(m,st,3);return [m.slice(st,st+STATE),...lists.map((p,i)=>m.slice(p,p+n[i]*LISTS[i][1]))]},
+    load(parts){const m=new Uint8Array(e.memory.buffer);[st,...lists].forEach((p,i)=>m.set(new Uint8Array(parts[i]),p))},
+    draw(fast,ahead,top,rows){e.storm_draw(...args,art,ART,px,W*rows,fast,ahead,top,rows);return new Uint8ClampedArray(e.memory.buffer,px,W*rows*4)}};
+};
+// The body of a worker: receive the scene, draw a band, send its pixels back.
+const work=()=>{
+  let me;
+  onmessage=async({data:d})=>{
+    if(d.module){me=painter((await WebAssembly.instantiate(d.module,{})).exports);postMessage({ready:true});return}
+    me.load(d.scene);
+    const pixels=me.draw(d.fast,d.ahead,d.top,d.rows).slice();
+    postMessage({frame:d.frame,top:d.top,pixels},[pixels.buffer]);
+  };
+};
+
+WebAssembly.instantiate(bytes,{}).then(({module,instance})=>{
+  const e=instance.exports,me=painter(e),st=me.st,grid=me.alloc(920*4),tuner=me.alloc(32);
   e.storm_reset(st,Date.now()>>>0);
-  const keys={};let target=null,fast=1,last=performance.now(),acc=0,shown=-1,spent=0,frames=0,since=last;
+  let max=Math.max(1,Math.min(8,(navigator.hardwareConcurrency||1)-1));
+  e.storm_tuner(tuner,max);
+  const keys={},workers=[];
+  let target=null,fast=1,last=performance.now(),acc=0,shown=-1,threads=1,chosen=0,frame=0,pending=null,spent=0,frames=0,gap=0,shownAt=last,since=last;
+  const options=()=>{$('threads').length=1;for(let n=1;n<=max;n*=2)$('threads').add(new Option(n,n))};
+  options();
+
+  // If a worker can't start or stops answering, the game goes on with one thread.
+  const single=()=>{
+    workers.splice(0).forEach(w=>w.terminate());
+    max=threads=1;chosen=0;pending=null;e.storm_tuner(tuner,1);options();$('threads').value='0';
+  };
+  const hire=n=>{
+    while(workers.length<n&&max>1){
+      try{
+        const url=URL.createObjectURL(new Blob([`const W=${W},H=${H},ART=${ART},STATE=${STATE},LISTS=${JSON.stringify(LISTS)},painter=${painter};(${work})()`],{type:'text/javascript'}));
+        const w=new Worker(url);
+        w.onmessage=({data:d})=>{if(d.ready){w.ready=true;URL.revokeObjectURL(url)}else arrive(d)};
+        w.onerror=single;
+        w.postMessage({module});
+        workers.push(w);
+      }catch{single()}
+    }
+  };
+  // Per-pixel drawing always uses one thread: it walks the whole scene in every band, so more don't help.
+  const fixed=()=>fast?chosen||1:1;
+  const show=(pixels,top)=>ctx.putImageData(new ImageData(pixels,W,pixels.length/4/W),0,top);
+  const finish=start=>{
+    const now=performance.now(),ms=now-start;
+    spent+=ms;frames++;gap=Math.max(gap,now-shownAt);shownAt=now;
+    // Frames drawn while the workers were still loading would mislead the tuner.
+    if(chosen||!fast)threads=fixed();else if(workers.length>=threads-1&&workers.slice(0,threads-1).every(w=>w.ready))threads=e.storm_tune(tuner,ms);
+    hire(threads-1);
+  };
+  const arrive=d=>{
+    if(!pending||d.frame!==pending.frame)return;
+    pending.bands.push(d);
+    if(pending.bands.length<pending.count)return;
+    // Show every band at once, so the picture never mixes two frames.
+    for(const b of pending.bands)show(b.pixels,b.top);
+    const {start}=pending;pending=null;finish(start);
+  };
+  const render=(start,ahead)=>{
+    const helpers=workers.slice(0,threads-1).filter(w=>w.ready),n=helpers.length+1,edge=i=>Math.floor(H*i/n);
+    if(n===1){show(me.draw(fast,ahead,0,H),0);finish(start);return}
+    pending={frame:++frame,count:n,start,bands:[]};
+    helpers.forEach((w,i)=>{const scene=me.save();w.postMessage({frame,scene,fast,ahead,top:edge(i+1),rows:edge(i+2)-edge(i+1)},scene)});
+    arrive({frame,top:0,pixels:me.draw(fast,ahead,0,edge(1))});
+  };
+
   const ship=()=>{const v=new DataView(e.memory.buffer);return [v.getFloat32(st+36,true),v.getFloat32(st+40,true)]};
   const phase=()=>new DataView(e.memory.buffer).getUint32(st+20,true);
   const start=()=>{if(phase()!==1)e.storm_start(st)};
   const aim=v=>{const r=c.getBoundingClientRect();target=[(v.clientX-r.left)/r.width*W,(v.clientY-r.top)/r.height*H]};
+  const restart=()=>{spent=frames=gap=0;since=shownAt=performance.now()};
   c.addEventListener('pointerdown',v=>{c.setPointerCapture(v.pointerId);aim(v);start()});
   c.addEventListener('pointermove',aim);
   addEventListener('keydown',v=>{
-    if(v.target===$('mode')&&v.key===' ')return;
+    if(v.target===$('threads')||v.target===$('mode')&&v.key===' ')return;
     if(v.key===' '){v.preventDefault();if(!v.repeat)start()}
     else if(v.key.startsWith('Arrow')){v.preventDefault();target=null;keys[v.key]=1}
   });
   addEventListener('keyup',v=>{keys[v.key]=0});
   addEventListener('blur',()=>{for(const k in keys)keys[k]=0});
+  $('threads').addEventListener('change',()=>{chosen=+$('threads').value;threads=fixed();e.storm_tuner(tuner,max);hire(threads-1);restart()});
   $('mode').addEventListener('click',()=>{
     fast=1-fast;
     $('mode').textContent=fast?'Switch to per-pixel drawing':'Switch back to Redraw';
     $('modeinfo').textContent=fast?'Drawing with Redraw. Switch to the obvious per-pixel code to compare the time: the picture stays the same.':'Drawing one pixel at a time, checking each one. Switch back to see the time Redraw saves.';
-    spent=frames=0;since=performance.now();
+    $('threads').disabled=!fast;
+    e.storm_tuner(tuner,max);threads=fixed();restart();
   });
   const loop=now=>{
-    acc=Math.min(acc+now-last,100);last=now;
-    const t=performance.now();
-    while(acc>=1000/60){
-      acc-=1000/60;
+    requestAnimationFrame(loop);
+    acc=Math.min(acc+Math.max(now-last,0),100);last=now;
+    const begin=performance.now();
+    if(pending&&begin-pending.start>1000)single();
+    while(acc>=STEP){
+      acc-=STEP;
       const [x,y]=ship();
       // With the keyboard, head for a point well past the ship in that direction.
       const to=target||[x+50*((keys.ArrowRight?1:0)-(keys.ArrowLeft?1:0)),y+50*((keys.ArrowDown?1:0)-(keys.ArrowUp?1:0))];
-      e.storm_step(st,foes,FOES,shots,SHOTS,sparks,SPARKS,grid,CELLS,to[0],to[1]);
+      e.storm_step(...me.args,grid,920,to[0],to[1]);
     }
-    e.storm_draw(st,foes,FOES,shots,SHOTS,sparks,SPARKS,art,ART,px,N,fast);
-    // Recreate the view each time: memory.grow invalidates old ones.
-    ctx.putImageData(new ImageData(new Uint8ClampedArray(e.memory.buffer,px,N*4),W,H),0,0);
-    spent+=performance.now()-t;frames++;
-    if(now-since>=500){
-      const ms=spent/frames,s=new Uint32Array(e.memory.buffer,st,3);
-      $('ms').textContent=ms.toFixed(2)+' ms';
-      $('load').textContent=(ms/(1000/60)*100).toFixed(0)+' %';
-      $('count').textContent=(s[0]+s[1]+s[2]).toLocaleString('en');
+    if(!pending)render(begin,acc/STEP);
+    if(now-since>=500&&frames){
+      const n=new Uint32Array(e.memory.buffer,st,3);
+      $('ms').textContent=(spent/frames).toFixed(2)+' ms';
+      $('gap').textContent=gap.toFixed(0)+' ms';
+      $('count').textContent=(n[0]+n[1]+n[2]).toLocaleString('en');
       $('fps').textContent=Math.round(frames*1000/(now-since));
-      spent=frames=0;since=now;
+      $('used').textContent=(pending?pending.count:threads)+' of '+max;
+      spent=frames=gap=0;since=now;
     }
     const p=phase();if(p!==shown){shown=p;msg.textContent=TXT[p]}
-    requestAnimationFrame(loop);
   };
   requestAnimationFrame(loop);
 }).catch(x=>{msg.textContent='Could not start the game: '+x.message});

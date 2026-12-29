@@ -12,7 +12,7 @@ Una librería pequeña y rápida para dibujar en 2D usando solo la CPU, escrita 
 
 Juega en línea, en la computadora o el teléfono:
 
-- [**Redraw Storm**](https://denilsonlab.github.io/redraw/web/storm.html). Un botón cambia al dibujo píxel por píxel, para que compares el tiempo en tu propia máquina.
+- [**Redraw Storm**](https://denilsonlab.github.io/redraw/web/storm.html). Puedes cambiar al dibujo píxel por píxel y elegir la cantidad de hilos, para comparar el tiempo en tu propia máquina.
 - [**Blood Bricks**](https://denilsonlab.github.io/redraw/web/index.html), un juego pequeño de romper ladrillos.
 
 También puedes descargar el repositorio y abrir `web/storm.html` o `web/index.html`. No necesitan servidor ni instalación.
@@ -74,10 +74,25 @@ Todas reciben primero `mut px`. Todas menos `clear` reciben también el `Size` y
 | `circle(px, size, cx, cy, r, color)` | Un círculo relleno |
 | `line(px, size, ax, ay, bx, by, color)` | Una línea, con ambos extremos incluidos |
 | `sprite(px, size, x, y, w, h, img)` | Una imagen. Omite los píxeles con alfa 0 |
+| `sprite_flip(px, size, x, y, w, h, img)` | La misma imagen, reflejada de izquierda a derecha |
 | `sprite_add(px, size, x, y, w, h, img)` | Una imagen sumada a lo que ya hay, para luces y brillos |
+| `text(px, size, x, y, scale, words, color)` | Texto, con `\n` para una línea nueva. `text_width(words, scale)` indica su ancho |
 | `number(px, size, right, y, scale, value, color)` | Un número, alineado a la derecha |
 
 Una imagen es un slice `[u32]` de `w * h` colores, fila por fila.
+
+La fuente tiene letras mayúsculas, dígitos, puntuación y los signos del español (`Ñ`, `Á`, `¿`...). Las minúsculas se dibujan como mayúsculas. Las tildes van por encima de la letra, así que deja `2 * scale` píxeles libres sobre la primera línea.
+
+### Hilos
+
+Redraw puede dividir un fotograma en franjas horizontales, una por hilo. Cada hilo dibuja la escena completa en su franja y el recorte descarta el resto.
+
+- `band(h, count, i)` devuelve el inicio (`top`) y el alto (`h`) de la franja `i`. Dibuja con `Size { w: w, h: band.h }` y resta `band.top` a cada y.
+- `Tuner` decide cuántos hilos usar. Llama a `next()` para saber cuántos le tocan al próximo fotograma, y a `record(ms)` con el tiempo que tardó.
+
+El regulador empieza con un hilo. Si un fotograma tarda más de 4 ms, prueba con el doble alternando ambas opciones fotograma a fotograma, y solo mantiene el cambio si ahorra al menos un 15 %. De vez en cuando también comprueba si bastan menos. Las escenas ligeras se quedan en un hilo, porque despertar a otros cuesta más de lo que ahorra.
+
+Los hilos los pones tú. Storm usa web workers, cada uno con su copia del módulo y su propia memoria, así que no necesita cabeceras especiales del servidor: mira `web/storm.template.html`.
 
 ## Por qué es rápida
 
@@ -85,8 +100,9 @@ Una imagen es un slice `[u32]` de `w * h` colores, fila por fila.
 2. **Cuatro píxeles por instrucción.** Las filas se llenan con SIMD de 128 bits. La última escritura se superpone con la anterior en vez de recorrer los píxeles sobrantes.
 3. **Los círculos son filas.** En vez de probar cada píxel del cuadrado que lo rodea, calcula el ancho de cada fila y la llena. No necesita raíces cuadradas.
 4. **Sprites sin condiciones.** Los píxeles transparentes se eligen con una máscara SIMD, no con un `if` por píxel.
-5. **Brillo con números enteros.** `sprite_add` suma rojo y azul en una sola operación y se detiene en 255 con una máscara de bits.
+5. **Brillo en una instrucción.** `sprite_add` suma a la vez los 16 canales de cuatro píxeles y se detiene en 255.
 6. **Sin reservas de memoria.** No se crea ni se libera nada al dibujar.
+7. **Hilos solo cuando convienen.** Mira [Hilos](#hilos).
 
 El juego también ayuda: los elementos vivos están juntos en memoria, y con una cuadrícula de 16 píxeles cada disparo revisa solo a los enemigos cercanos.
 
@@ -96,18 +112,25 @@ Tiempo por llamada frente a `naive/`, la versión obvia que recorre y comprueba 
 
 | Operación | Píxel por píxel | Redraw | Mejora |
 |---|---:|---:|---:|
-| `clear` 640x360 | 15,5 µs | 15,8 µs | 1,0x |
-| `rect` 4x4 | 34 ns | 17 ns | 2,0x |
-| `rect` 16x16 | 271 ns | 66 ns | 4,1x |
-| `rect` 64x64 | 2.815 ns | 434 ns | 6,5x |
-| `circle` de 8 px de ancho | 485 ns | 110 ns | 4,4x |
-| `circle` de 32 px de ancho | 5.814 ns | 417 ns | 14,0x |
-| `line` de hasta 64 px | 313 ns | 188 ns | 1,7x |
-| `sprite` 16x16 | 501 ns | 115 ns | 4,4x |
-| `sprite_add` 8x8 | 288 ns | 88 ns | 3,3x |
-| `sprite_add` 16x16 | 1.001 ns | 262 ns | 3,8x |
+| `clear` 640x360 | 15,6 µs | 16,3 µs | 1,0x |
+| `rect` 4x4 | 36 ns | 18 ns | 2,0x |
+| `rect` 16x16 | 278 ns | 68 ns | 4,1x |
+| `rect` 64x64 | 3.381 ns | 488 ns | 6,9x |
+| `circle` de 8 px de ancho | 746 ns | 188 ns | 4,0x |
+| `circle` de 32 px de ancho | 6.125 ns | 443 ns | 13,8x |
+| `line` de hasta 64 px | 331 ns | 203 ns | 1,6x |
+| `sprite` 16x16 | 528 ns | 106 ns | 5,0x |
+| `sprite_flip` 16x16 | 789 ns | 172 ns | 4,6x |
+| `text`, 12 caracteres, escala 1 | 2.293 ns | 381 ns | 6,0x |
+| `text`, 12 caracteres, escala 3 | 4.153 ns | 2.680 ns | 1,5x |
+| `sprite_add` 8x8 | 364 ns | 51 ns | 7,2x |
+| `sprite_add` 16x16 | 1.408 ns | 148 ns | 9,5x |
 
 WebAssembly en Node 22, Intel Xeon a 2,30 GHz, Blood 0.0.26, mediana de 21 repeticiones. Las figuras están en posiciones aleatorias y los bordes cortan algunas. `clear` no mejora porque el compilador ya convertía el bucle original en SIMD. Repite la medición con `node bench/run.mjs` después de compilar.
+
+### Los hilos en la práctica
+
+Storm es tan ligero que le basta un hilo. Repitiendo su dibujo 24 veces por fotograma para hacerlo pesado, cada fotograma tardó unos 9 ms con un hilo y 6 ms con dos, en el mismo servidor. Cuatro hilos no fueron más rápidos que dos: copiar la escena y esperar a la franja más lenta anulan la ventaja.
 
 Los tests dibujan miles de figuras aleatorias con ambas versiones y exigen píxeles idénticos.
 
@@ -133,8 +156,8 @@ Esto ejecuta los tests y vuelve a generar las dos páginas en `web/`. Para ejecu
 
 ## Limitaciones
 
-- Dibuja en un solo hilo de la CPU. Es ideal para lienzos de pixel art; el costo crece con la cantidad de píxeles.
-- No hay más texto que los dígitos, ni rotación, ni escalado, ni transparencia parcial aparte de `sprite_add`.
+- Dibuja con la CPU. Es ideal para lienzos de pixel art; el costo crece con la cantidad de píxeles.
+- Hay una sola fuente, y no hay rotación ni escalado de imágenes, ni transparencia parcial aparte de `sprite_add`.
 - Las coordenadas y los tamaños deben ser razonables (los millones no son problema). Los valores extremos desbordan y detienen el programa.
 - Una línea larga que solo se ve en parte recorre también su parte oculta.
 - El navegador debe ser compatible con WebAssembly SIMD.
