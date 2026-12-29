@@ -29,3 +29,40 @@ test "adding stops at 255 in every channel" {
     redraw.sprite_add(mut px, s, 0, 0, 5, 1, img)
     for i: u64 in 0..5 { assert px[i] == redraw.rgb(255, 3, 255) }
 }
+
+/// A noisy image with every alpha, premultiplied, drawn with each blend, flip and opacity.
+test "transparency matches at every size, flip and opacity" {
+    let seed: u32 = 5
+    let s = redraw.Size { w: 41, h: 19 }
+    for n: u32 in 0..600 {
+        let w = pick(mut seed, 1, 24)
+        let h = pick(mut seed, 1, 12)
+        let img: Vec<u32> = Vec.filled((w * h).to_u64(), 0u32)
+        for i: u64 in 0..img.len() { img[i] = next(mut seed).wrapping_mul(2654435761) }
+        redraw.premultiply(mut img)
+        let part_x = pick(mut seed, 0, w)
+        let part_y = pick(mut seed, 0, h)
+        let part = redraw.Part { stride: w, x: part_x, y: part_y, w: pick(mut seed, 1, w - part_x + 1), h: pick(mut seed, 1, h - part_y + 1) }
+        let blend = match n % 3 { 0 => redraw.Blend.Cut, 1 => redraw.Blend.Mix, _ => redraw.Blend.Add }
+        let opacity: u32 = match n % 5 { 0 => 0, 1 => 255, _ => next(mut seed) & 255 }
+        let look = redraw.Look { blend: blend, flip_x: n & 8 == 0, flip_y: n & 16 == 0, opacity: opacity }
+        let a: Vec<u32> = Vec.filled(41 * 19, 0u32)
+        for i: u64 in 0..a.len() { a[i] = next(mut seed) | 0xff000000 }
+        let b = a.clone()
+        let x = pick(mut seed, -20, 45)
+        let y = pick(mut seed, -10, 21)
+        redraw.image(mut a, s, x, y, img, part, look)
+        naive.image(mut b, s, x, y, img, part, look)
+        assert a == b
+        let soft = next(mut seed).wrapping_mul(2654435761)
+        redraw.rect(mut a, s, x, y, w, h, soft)
+        naive.rect(mut b, s, x, y, w, h, soft)
+        redraw.circle(mut a, s, x, y, h, soft)
+        naive.circle(mut b, s, x, y, h, soft)
+        redraw.line(mut a, s, x, y, x + w, y - h, soft)
+        naive.line(mut b, s, x, y, x + w, y - h, soft)
+        redraw.text(mut a, s, x, y, 1 + (n % 2).to_i64(), "Ñ&8", soft)
+        naive.text(mut b, s, x, y, 1 + (n % 2).to_i64(), "Ñ&8", soft)
+        assert a == b
+    }
+}

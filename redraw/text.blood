@@ -78,13 +78,18 @@ pub fn text(mut px: [u32], s: Size, x: i64, y: i64, scale: i64, words: str, colo
             cx = x
             cy += LINE_H * scale
         } else {
-            if cx < s.w && cx + 5 * scale > 0 && cy - 2 * scale < s.h && cy + 7 * scale > 0 {
-                let g = glyph(c)
-                if g.mark != 0 { rows(mut px, s, cx, cy - 2 * scale, scale, g.mark, 2, color) }
-                rows(mut px, s, cx, cy, scale, g.bits, 7, color)
-            }
+            letter(mut px, s, cx, cy, scale, c, color)
             cx += CHAR_W * scale
         }
+    }
+}
+
+/// One character, for callers that lay out the text themselves.
+pub fn letter(mut px: [u32], s: Size, x: i64, y: i64, scale: i64, c: u32, color: u32) {
+    if x < s.w && x + 5 * scale > 0 && y - 2 * scale < s.h && y + 7 * scale > 0 {
+        let g = glyph(c)
+        if g.mark != 0 { rows(mut px, s, x, y - 2 * scale, scale, g.mark, 2, color) }
+        rows(mut px, s, x, y, scale, g.bits, 7, color)
     }
 }
 
@@ -92,7 +97,7 @@ pub fn text(mut px: [u32], s: Size, x: i64, y: i64, scale: i64, words: str, colo
 /// directly. The rest turns neighboring bits into one wide rectangle.
 fn rows(mut px: [u32], s: Size, x: i64, y: i64, scale: i64, bits: u64, count: u64, color: u32) {
     let inside = x >= 0 && y >= 0 && x + 5 <= s.w && y + count.to_i64() <= s.h
-    if scale == 1 && inside {
+    if scale == 1 && inside && (color >> 24) == 255 {
         dots(mut px, (y * s.w + x).to_u64(), s.w.to_u64(), bits, count, color)
         return
     }

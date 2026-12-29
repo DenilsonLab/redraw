@@ -19,7 +19,11 @@ You can also download the repository and open `web/storm.html` or `web/index.htm
 
 ![Blood Bricks: five rows of colored bricks, a ball and a paddle](docs/screenshot.png)
 
-## Use the library
+## Use it from JavaScript
+
+You don't need Blood: [`js/`](js/README.md) has a package for browsers and Node, with sprite sheets, transparency and TypeScript types. Two more games show it: [Crystal Cave](https://denilsonlab.github.io/redraw/js/examples/cave.html) and [Fireflies](https://denilsonlab.github.io/redraw/js/examples/fireflies.html).
+
+## Use it from Blood
 
 A canvas is a `[u32]` slice with one number per pixel, plus a `Size`. You own the memory; Redraw only writes to it and allocates nothing.
 
@@ -75,6 +79,8 @@ All of them take `mut px` first. Everything except `clear` also takes the `Size`
 | `line(px, size, ax, ay, bx, by, color)` | A line, both ends included |
 | `sprite(px, size, x, y, w, h, img)` | An image. Pixels with alpha 0 are skipped |
 | `sprite_flip(px, size, x, y, w, h, img)` | The same image mirrored left to right |
+| `image(px, size, x, y, img, part, look)` | A `Part` of an image, such as a frame of a sprite sheet. `Look` sets the blend (`Cut`, `Mix` or `Add`), the flips and the opacity. Call `premultiply(img)` once before using `Mix` |
+| `rgba(r, g, b, a)` | A translucent color, for any shape or text |
 | `sprite_add(px, size, x, y, w, h, img)` | An image added to what is there, for light and glow |
 | `text(px, size, x, y, scale, words, color)` | Text, with `\n` for a new line. `text_width(words, scale)` tells its width |
 | `number(px, size, right, y, scale, value, color)` | A number, aligned to the right |
@@ -112,19 +118,22 @@ Time per call against `naive/`, the obvious version that visits and checks every
 
 | Operation | Per pixel | Redraw | Speedup |
 |---|---:|---:|---:|
-| `clear` 640x360 | 15.6 µs | 16.3 µs | 1.0x |
-| `rect` 4x4 | 36 ns | 18 ns | 2.0x |
-| `rect` 16x16 | 278 ns | 68 ns | 4.1x |
-| `rect` 64x64 | 3,381 ns | 488 ns | 6.9x |
-| `circle` 8 px wide | 746 ns | 188 ns | 4.0x |
-| `circle` 32 px wide | 6,125 ns | 443 ns | 13.8x |
-| `line` up to 64 px | 331 ns | 203 ns | 1.6x |
-| `sprite` 16x16 | 528 ns | 106 ns | 5.0x |
-| `sprite_flip` 16x16 | 789 ns | 172 ns | 4.6x |
-| `text`, 12 characters, scale 1 | 2,293 ns | 381 ns | 6.0x |
-| `text`, 12 characters, scale 3 | 4,153 ns | 2,680 ns | 1.5x |
-| `sprite_add` 8x8 | 364 ns | 51 ns | 7.2x |
-| `sprite_add` 16x16 | 1,408 ns | 148 ns | 9.5x |
+| `clear` 640x360 | 15.3 µs | 15.6 µs | 1.0x |
+| `rect` 4x4 | 31 ns | 17 ns | 1.8x |
+| `rect` 16x16 | 239 ns | 63 ns | 3.8x |
+| `rect` 64x64 | 2,900 ns | 436 ns | 6.7x |
+| `circle` 8 px wide | 486 ns | 109 ns | 4.5x |
+| `circle` 32 px wide | 5,999 ns | 408 ns | 14.7x |
+| `line` up to 64 px | 309 ns | 188 ns | 1.6x |
+| `sprite` 16x16 | 611 ns | 99 ns | 6.2x |
+| `sprite_flip` 16x16 | 684 ns | 107 ns | 6.4x |
+| `text`, 12 characters, scale 1 | 2,275 ns | 346 ns | 6.6x |
+| `text`, 12 characters, scale 3 | 3,774 ns | 2,477 ns | 1.5x |
+| `image` with alpha, 16x16 | 1,504 ns | 182 ns | 8.2x |
+| `image` with alpha and opacity, 16x16 | 1,506 ns | 250 ns | 6.0x |
+| translucent `rect` 16x16 | 617 ns | 183 ns | 3.4x |
+| `sprite_add` 8x8 | 280 ns | 43 ns | 6.5x |
+| `sprite_add` 16x16 | 1,025 ns | 99 ns | 10.4x |
 
 WebAssembly in Node 22, Intel Xeon at 2.30 GHz, Blood 0.0.26, median of 21 runs. Shapes are at random positions, some cut by the edges. `clear` doesn't improve because the compiler already turned the original loop into SIMD. Repeat it with `node bench/run.mjs` after building.
 
@@ -142,7 +151,7 @@ You need Blood, Clang 16 or newer, `wasm-ld` and Python 3. Tested with Blood 0.0
 sh build.sh
 ```
 
-This runs the tests and rebuilds both pages in `web/`. To run only the tests, use `blood test`.
+This runs the tests and rebuilds both pages in `web/` and the WebAssembly in `js/`. To test the JavaScript package, run `npm test` inside `js/`. To run only the tests, use `blood test`.
 
 | Folder | Contents |
 |---|---|
@@ -150,6 +159,8 @@ This runs the tests and rebuilds both pages in `web/`. To run only the tests, us
 | `naive/` | The per-pixel version, used to compare |
 | `bench/` | The benchmark and the tests that compare both versions |
 | `bricks/`, `storm/` | The games. In each, `web.blood` holds the functions the page calls |
+| `bridge/` | The functions that the JavaScript package calls |
+| `js/` | The JavaScript package, with its examples and tests |
 | `web/` | Page templates and the built pages |
 
 New to Blood? Start with [LEARNING.md](LEARNING.md).
@@ -157,7 +168,7 @@ New to Blood? Start with [LEARNING.md](LEARNING.md).
 ## Limitations
 
 - Drawing runs on the CPU. It suits pixel-art canvases; the cost grows with the number of pixels.
-- There is a single font, no rotation or scaling of images, and no partial transparency other than `sprite_add`.
+- There is a single font, and no rotation or scaling of images.
 - Coordinates and sizes must stay in a sensible range (millions are fine). Extreme values overflow, which stops the program.
 - A long line that is only partly on the canvas still walks its hidden part.
 - The browser must support WebAssembly SIMD.

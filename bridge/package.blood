@@ -1,0 +1,9 @@
+/// The functions that the JavaScript package in `js/` calls.
+Package {
+    name: "bridge"
+    version: "0.1.0"
+    entry: "bridge"
+    deps: [Dep { name: "redraw", caps: [] }]
+    caps: []
+    ffi: Ffi { symbols: ["redraw_*"] }
+}

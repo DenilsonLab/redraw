@@ -9,22 +9,38 @@ pub fn rgb(r: u32, g: u32, b: u32) -> u32 {
     0xff000000u32 | ((b & 255) << 16) | ((g & 255) << 8) | (r & 255)
 }
 
-/// Fills the whole buffer. The compiler already turns this simple loop into SIMD.
+/// Translucent color. Every shape and `text` mix it with what is already there; `a` goes from 0,
+/// invisible, to 255, opaque.
+pub fn rgba(r: u32, g: u32, b: u32, a: u32) -> u32 { (rgb(r, g, b) & 0xffffff) | ((a & 255) << 24) }
+
+/// Fills the whole buffer, ignoring the alpha of the color: a canvas is always
+/// opaque. The compiler already turns this simple loop into SIMD.
 pub fn clear(mut px: [u32], color: u32) {
-    for i: u64 in 0..px.len { px[i] = color }
+    let solid = color | 0xff000000
+    for i: u64 in 0..px.len { px[i] = solid }
 }
 
 /// Sets one pixel. Does nothing outside the canvas.
 @inline
 pub fn pixel(mut px: [u32], s: Size, x: i64, y: i64, color: u32) {
     if x >= 0 && y >= 0 && x < s.w && y < s.h {
-        px[(y * s.w + x).to_u64()] = color
+        dab(mut px, (y * s.w + x).to_u64(), color)
     }
+}
+
+/// Paints the pixel at position `at`.
+@inline(always)
+fn dab(mut px: [u32], at: u64, color: u32) {
+    px[at] = if (color >> 24) == 255 { color } else { over1(px[at], premultiplied(color)) }
 }
 
 /// Fills `px[from..to]`, four pixels per store. Every filled shape ends up here.
 @inline(always)
 fn span(mut px: [u32], from: u64, to: u64, color: u32) {
+    if (color >> 24) != 255 {
+        tint_span(mut px, from, to, premultiplied(color))
+        return
+    }
     let i = from
     if to >= from + 4 {
         let four = std.simd.u32x4.splat(color)
@@ -108,7 +124,7 @@ pub fn line(mut px: [u32], s: Size, ax: i64, ay: i64, bx: i64, by: i64, color: u
     let down = sy * s.w
     let err = dx + dy
     while true {
-        if inside || (x >= 0 && y >= 0 && x < s.w && y < s.h) { px[at.to_u64()] = color }
+        if inside || (x >= 0 && y >= 0 && x < s.w && y < s.h) { dab(mut px, at.to_u64(), color) }
         if x == bx && y == by { return }
         let e2 = err * 2
         if e2 >= dy { err += dy; x += sx; at += sx }

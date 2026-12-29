@@ -1,0 +1,185 @@
+/// Pieces of larger images, with transparency: sprite sheets, tile maps, shadows, fades.
+namespace redraw
+
+/// A rectangle inside an image that is `stride` pixels wide.
+@derive(Copy, Eq, Show)
+pub struct Part { stride: i64, x: i64, y: i64, w: i64, h: i64 }
+
+/// How the pixels of an image combine with what is already there.
+@derive(Copy, Eq, Show)
+pub enum Blend {
+    /// Skips pixels with alpha 0 and copies the rest. The fastest.
+    Cut
+    /// Mixes by alpha. The image must have gone through `premultiply` once.
+    Mix
+    /// Adds, stopping at 255. For light and glow.
+    Add
+}
+
+/// `opacity` goes from 0 to 255. `Cut` ignores it.
+@derive(Copy, Eq, Show)
+pub struct Look { blend: Blend, flip_x: bool, flip_y: bool, opacity: u32 }
+
+/// Turns alpha 0..255 into 0..256, so that dividing by 256 is exact at both ends.
+@inline(always)
+@overflow(wrap)
+fn widen(alpha: u32) -> u32 { alpha + (alpha >> 7) }
+
+/// Multiplies the four channels by `by` / 256.
+@inline(always)
+@overflow(wrap)
+fn fade1(c: u32, by: u32) -> u32 {
+    let rb = (((c & 0xff00ff) * by) >> 8) & 0xff00ff
+    let ag = ((c >> 8) & 0xff00ff) * by & 0xff00ff00
+    ag | rb
+}
+
+/// `fade1` for four pixels, each with its own factor.
+@inline(always)
+@overflow(wrap)
+fn fade4(c: simd<u32, 4>, by: simd<u32, 4>) -> simd<u32, 4> {
+    let bits = std.simd.u32x4.splat(0xff00ff)
+    let eight = std.simd.u32x4.splat(8)
+    let rb = (((c & bits) * by) >> eight) & bits
+    let ag = ((c >> eight) & bits) * by & std.simd.u32x4.splat(0xff00ff00)
+    ag | rb
+}
+
+/// A color ready to mix: its channels multiplied by its alpha.
+@inline
+pub fn premultiplied(c: u32) -> u32 { (c & 0xff000000) | (fade1(c, widen(c >> 24)) & 0xffffff) }
+
+/// Prepares an image for `Blend.Mix`. Call it once per image, not once per frame.
+pub fn premultiply(mut img: [u32]) {
+    for i: u64 in 0..img.len { img[i] = premultiplied(img[i]) }
+}
+
+/// Puts a premultiplied color over an opaque pixel.
+@inline(always)
+@overflow(wrap)
+fn over1(old: u32, new: u32) -> u32 {
+    0xff000000u32 | ((new & 0xffffff) + (fade1(old, 256 - widen(new >> 24)) & 0xffffff))
+}
+
+@inline(always)
+@overflow(wrap)
+fn over4(old: simd<u32, 4>, new: simd<u32, 4>) -> simd<u32, 4> {
+    let rgb_bits = std.simd.u32x4.splat(0xffffff)
+    let alpha = new >> std.simd.u32x4.splat(24)
+    let keep = std.simd.u32x4.splat(256) - (alpha + (alpha >> std.simd.u32x4.splat(7)))
+    std.simd.u32x4.splat(0xff000000) | ((new & rgb_bits) + (fade4(old, keep) & rgb_bits))
+}
+
+/// Draws `part` of an image with its top left corner at (x, y).
+@overflow(wrap)
+pub fn image(mut px: [u32], s: Size, x: i64, y: i64, img: [u32], part: Part, look: Look) {
+    let .Some(c) = clip(s, x, y, part.w, part.h) else { return }
+    if look.opacity == 0 { return }
+    let stride = part.stride.to_u64()
+    // What `clip` hid on the left and top is the end of a flipped image.
+    let left = std.num.max(-x, 0i64).to_u64()
+    let above = std.num.max(-y, 0i64).to_u64()
+    let col = if look.flip_x { part.w.to_u64() - left - c.w } else { left }
+    let row = if look.flip_y { part.h.to_u64() - 1 - above } else { above }
+    let from = (part.y.to_u64() + row) * stride + part.x.to_u64() + col
+    let to = c.to
+    let opacity = widen(std.num.min(look.opacity, 255u32))
+    for _row: u64 in 0..c.h {
+        let src = img[from..from + c.w]
+        // Each call has constant arguments, so the compiler builds a separate loop for each case.
+        match look.blend {
+            Blend.Cut => if look.flip_x { cut_row(mut px, to, src, c.w, true) } else { cut_row(mut px, to, src, c.w, false) },
+            Blend.Mix => if opacity == 256 {
+                if look.flip_x { mix_row(mut px, to, src, c.w, true, 256) } else { mix_row(mut px, to, src, c.w, false, 256) }
+            } else { mix_row(mut px, to, src, c.w, look.flip_x, opacity) },
+            Blend.Add => add_row(mut px, to, src, c.w, look.flip_x, opacity),
+        }
+        to += s.w.to_u64()
+        from = if look.flip_y { from - stride } else { from + stride }
+    }
+}
+
+/// Reads pixels `i` to `i + 3` of a row, counting from its right end if `flip`.
+@inline(always)
+@overflow(wrap)
+fn read4(src: [u32], w: u64, i: u64, flip: bool) -> simd<u32, 4> {
+    if !flip { return std.simd.u32x4.load_slice(src, i) }
+    let backwards = std.simd.u8x16.from_array([12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3])
+    as_colors(std.simd.u8x16.swizzle(as_bytes(std.simd.u32x4.load_slice(src, w - 4 - i)), backwards))
+}
+
+@inline(always)
+@overflow(wrap)
+fn read1(src: [u32], w: u64, i: u64, flip: bool) -> u32 { if flip { src[w - 1 - i] } else { src[i] } }
+
+@inline(always)
+@overflow(wrap)
+fn cut_row(mut px: [u32], to: u64, src: [u32], w: u64, flip: bool) {
+    let zero = std.simd.u32x4.splat(0)
+    let alpha = std.simd.u32x4.splat(0xff000000)
+    let i: u64 = 0
+    while i + 4 <= w {
+        let new = read4(src, w, i, flip)
+        let old = std.simd.u32x4.load_slice(px, to + i)
+        std.simd.u32x4.store_slice(std.simd.u32x4.select((new & alpha) == zero, old, new), mut px, to + i)
+        i += 4
+    }
+    while i < w {
+        let new = read1(src, w, i, flip)
+        if (new >> 24) != 0 { px[to + i] = new }
+        i += 1
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+fn mix_row(mut px: [u32], to: u64, src: [u32], w: u64, flip: bool, opacity: u32) {
+    let four = std.simd.u32x4.splat(opacity)
+    let i: u64 = 0
+    while i + 4 <= w {
+        let new = read4(src, w, i, flip)
+        if opacity != 256 { new = fade4(new, four) }
+        std.simd.u32x4.store_slice(over4(std.simd.u32x4.load_slice(px, to + i), new), mut px, to + i)
+        i += 4
+    }
+    while i < w {
+        let new = read1(src, w, i, flip)
+        if opacity != 256 { new = fade1(new, opacity) }
+        px[to + i] = over1(px[to + i], new)
+        i += 1
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+fn add_row(mut px: [u32], to: u64, src: [u32], w: u64, flip: bool, opacity: u32) {
+    let four = std.simd.u32x4.splat(opacity)
+    let i: u64 = 0
+    while i + 4 <= w {
+        let new = read4(src, w, i, flip)
+        if opacity != 256 { new = fade4(new, four) }
+        std.simd.u32x4.store_slice(add4(std.simd.u32x4.load_slice(px, to + i), new), mut px, to + i)
+        i += 4
+    }
+    while i < w {
+        let new = read1(src, w, i, flip)
+        if opacity != 256 { new = fade1(new, opacity) }
+        px[to + i] = add1(px[to + i], new)
+        i += 1
+    }
+}
+
+/// Mixes a translucent color, already premultiplied, into `px[from..to]`.
+@overflow(wrap)
+fn tint_span(mut px: [u32], from: u64, to: u64, color: u32) {
+    let four = std.simd.u32x4.splat(color)
+    let i = from
+    while i + 4 <= to {
+        std.simd.u32x4.store_slice(over4(std.simd.u32x4.load_slice(px, i), four), mut px, i)
+        i += 4
+    }
+    while i < to {
+        px[i] = over1(px[i], color)
+        i += 1
+    }
+}

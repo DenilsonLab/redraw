@@ -1,0 +1,17 @@
+{
+  "name": "redraw2d",
+  "version": "0.1.0",
+  "description": "Fast 2D pixel drawing on the CPU: shapes, text, sprite sheets and transparency. WebAssembly, no dependencies.",
+  "type": "module",
+  "main": "./redraw.js",
+  "types": "./redraw.d.ts",
+  "exports": { ".": { "types": "./redraw.d.ts", "default": "./redraw.js" } },
+  "files": ["redraw.js", "redraw.d.ts", "wasm.js", "README.es.md"],
+  "sideEffects": false,
+  "engines": { "node": ">=18" },
+  "scripts": { "test": "node --test test/*.test.js", "sheet": "node examples/make-sheet.js" },
+  "keywords": ["2d", "pixel-art", "canvas", "webassembly", "simd", "software-renderer", "sprites", "game"],
+  "homepage": "https://github.com/DenilsonLab/redraw/tree/main/js",
+  "repository": { "type": "git", "url": "git+https://github.com/DenilsonLab/redraw.git", "directory": "js" },
+  "license": "MIT"
+}

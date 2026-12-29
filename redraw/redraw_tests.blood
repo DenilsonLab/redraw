@@ -9,24 +9,24 @@ fn count(px: [u32], c: u32) -> u64 {
 test "a rectangle is clipped at the edges" {
     let px: Vec<u32> = Vec.filled(100, 0u32)
     let s = Size { w: 10, h: 10 }
-    rect(mut px, s, -2, -2, 5, 5, 7)
-    assert count(px, 7) == 9
-    rect(mut px, s, 8, 8, 50, 50, 9)
-    assert count(px, 9) == 4
+    rect(mut px, s, -2, -2, 5, 5, rgb(7, 0, 0))
+    assert count(px, rgb(7, 0, 0)) == 9
+    rect(mut px, s, 8, 8, 50, 50, rgb(9, 0, 0))
+    assert count(px, rgb(9, 0, 0)) == 4
 }
 
 test "a line includes both endpoints" {
     let px: Vec<u32> = Vec.filled(100, 0u32)
     let s = Size { w: 10, h: 10 }
-    line(mut px, s, 9, 7, 0, 0, 5)
-    assert px[0] == 5 && px[79] == 5
-    assert count(px, 5) == 10
+    line(mut px, s, 9, 7, 0, 0, rgb(5, 0, 0))
+    assert px[0] == rgb(5, 0, 0) && px[79] == rgb(5, 0, 0)
+    assert count(px, rgb(5, 0, 0)) == 10
 }
 
 test "a circle may extend past the canvas" {
     let px: Vec<u32> = Vec.filled(100, 0u32)
-    circle(mut px, Size { w: 10, h: 10 }, 0, 0, 3, 4)
-    assert px[0] == 4 && px[99] == 0
+    circle(mut px, Size { w: 10, h: 10 }, 0, 0, 3, rgb(4, 0, 0))
+    assert px[0] == rgb(4, 0, 0) && px[99] == 0
 }
 
 test "a flipped sprite is a mirror image" {
@@ -40,10 +40,10 @@ test "a flipped sprite is a mirror image" {
 test "text covers the width it announces" {
     let s = Size { w: 40, h: 12 }
     let px: Vec<u32> = Vec.filled(480, 0u32)
-    text(mut px, s, 0, 2, 1, "HH", 5)
+    text(mut px, s, 0, 2, 1, "HH", rgb(5, 0, 0))
     assert text_width("HH", 1) == 11 && text_width("H\nHHH", 2) == 34 && text_width("", 1) == 0
     // Each H has 17 dots; the last one ends at column 10.
-    assert count(px, 5) == 34 && px[2 * 40 + 10] == 5 && px[2 * 40 + 11] == 0
+    assert count(px, rgb(5, 0, 0)) == 34 && px[2 * 40 + 10] == rgb(5, 0, 0) && px[2 * 40 + 11] == 0
 }
 
 test "accents, lowercase and unknown characters" {
@@ -98,4 +98,32 @@ test "the tuner rejects threads that cost more than they save, and respects the 
     assert settle(mut t, 3000, 10.0, 6.0, 0.0) == 1
     let single = Tuner.new(1)
     assert settle(mut single, 1200, 40.0, 0.1, 0.0) == 1
+}
+
+test "alpha 0 changes nothing, 255 replaces, and 128 meets halfway" {
+    let s = Size { w: 5, h: 1 }
+    let old = rgb(200, 100, 0)
+    let px: Vec<u32> = Vec.filled(5, old)
+    rect(mut px, s, 0, 0, 5, 1, rgba(0, 0, 255, 0))
+    assert count(px, old) == 5
+    rect(mut px, s, 0, 0, 5, 1, rgba(0, 0, 255, 128))
+    for i: u64 in 0..5 {
+        let c = px[i]
+        assert (c & 255) > 97 && (c & 255) < 102 && ((c >> 16) & 255) > 125 && ((c >> 16) & 255) < 130
+        assert (c >> 24) == 255
+    }
+    rect(mut px, s, 0, 0, 5, 1, rgba(1, 2, 3, 255))
+    assert count(px, rgb(1, 2, 3)) == 5
+}
+
+test "a part of a sheet, plain and flipped both ways" {
+    // A 4x2 sheet with two 2x2 frames. Draws the second one.
+    let img: Vec<u32> = [rgb(1, 0, 0), rgb(2, 0, 0), rgb(3, 0, 0), rgb(4, 0, 0), rgb(5, 0, 0), rgb(6, 0, 0), rgb(7, 0, 0), rgb(8, 0, 0)]
+    let part = Part { stride: 4, x: 2, y: 0, w: 2, h: 2 }
+    let s = Size { w: 2, h: 2 }
+    let px: Vec<u32> = Vec.filled(4, 0u32)
+    image(mut px, s, 0, 0, img, part, Look { blend: Blend.Cut, flip_x: false, flip_y: false, opacity: 255 })
+    assert px[0] == rgb(3, 0, 0) && px[3] == rgb(8, 0, 0)
+    image(mut px, s, 0, 0, img, part, Look { blend: Blend.Mix, flip_x: true, flip_y: true, opacity: 255 })
+    assert px[0] == rgb(8, 0, 0) && px[1] == rgb(7, 0, 0) && px[3] == rgb(3, 0, 0)
 }

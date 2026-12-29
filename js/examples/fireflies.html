@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fireflies · redraw2d</title>
+<meta name="description" content="Move with the arrow keys or WASD, or hold a finger or the mouse where you want to go.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<h1>Fireflies</h1>
+<canvas width="320" height="180" aria-label="Fireflies, a game. Move with the arrow keys or WASD, or hold a finger or the mouse where you want to go."></canvas>
+
+<p id="status" role="status">Loading…</p>
+<p>Move with the arrow keys or WASD, or hold a finger or the mouse where you want to go.</p>
+<p class="stat">Time to move and draw a frame: <b id="time">–</b></p>
+<p><a href="cave.html">Play Crystal Cave</a> · <a href="fireflies.js">See how this game works</a> · <a href="https://github.com/DenilsonLab/redraw/tree/main/js">About the library</a></p>
+</main>
+<script type="module">
+import { create, WIDTH, HEIGHT } from "./fireflies.js";
+import { play } from "./play.js";
+play(create, WIDTH, HEIGHT);
+</script>
+</body>
+</html>

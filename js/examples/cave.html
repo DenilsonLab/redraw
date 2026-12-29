@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crystal Cave · redraw2d</title>
+<meta name="description" content="Arrow keys or A and D to move, space to jump. In water, jump to swim up. Jump on slimes, and avoid bats and spikes.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<h1>Crystal Cave</h1>
+<canvas width="320" height="192" aria-label="Crystal Cave, a game. Arrow keys or A and D to move, space to jump. In water, jump to swim up. Jump on slimes, and avoid bats and spikes."></canvas>
+<div class="pad"><button type="button" data-key="left">Left</button><button type="button" data-key="right">Right</button><button type="button" data-key="jump">Jump</button></div>
+<p id="status" role="status">Loading…</p>
+<p>Arrow keys or A and D to move, space to jump. In water, jump to swim up. Jump on slimes, and avoid bats and spikes.</p>
+<p class="stat">Time to move and draw a frame: <b id="time">–</b></p>
+<p><a href="fireflies.html">Play Fireflies</a> · <a href="cave.js">See how this game works</a> · <a href="https://github.com/DenilsonLab/redraw/tree/main/js">About the library</a></p>
+</main>
+<script type="module">
+import { create, WIDTH, HEIGHT } from "./cave.js";
+import { play } from "./play.js";
+play(create, WIDTH, HEIGHT);
+</script>
+</body>
+</html>

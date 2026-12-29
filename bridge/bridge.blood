@@ -1,0 +1,68 @@
+/// The functions that the JavaScript package in `js/` calls. Coordinates arrive as JavaScript
+/// numbers: they are rounded down, so things move evenly across 0.
+namespace bridge
+
+/// Coordinates beyond this are far off any canvas, and safe to add and multiply.
+const FAR: f64 = 1000000.0
+
+/// NaN ends up far away, so it draws nothing.
+@inline
+fn whole(v: f64) -> i64 {
+    if !(v > -FAR) { return -1000000 }
+    if v > FAR { return 1000000 }
+    let n = v.to_i64()
+    if n.to_f64() > v { n - 1 } else { n }
+}
+
+@inline
+fn size(w: i32, h: i32) -> redraw.Size { redraw.Size { w: w.to_i64(), h: h.to_i64() } }
+
+@export("redraw_clear")
+pub fn clear(mut px: [u32], color: u32) { redraw.clear(mut px, color) }
+
+@export("redraw_pixel")
+pub fn pixel(mut px: [u32], w: i32, h: i32, x: f64, y: f64, color: u32) {
+    redraw.pixel(mut px, size(w, h), whole(x), whole(y), color)
+}
+
+@export("redraw_rect")
+pub fn rect(mut px: [u32], w: i32, h: i32, x: f64, y: f64, wide: f64, high: f64, color: u32) {
+    redraw.rect(mut px, size(w, h), whole(x), whole(y), whole(wide), whole(high), color)
+}
+
+@export("redraw_circle")
+pub fn circle(mut px: [u32], w: i32, h: i32, cx: f64, cy: f64, r: f64, color: u32) {
+    redraw.circle(mut px, size(w, h), whole(cx), whole(cy), whole(r), color)
+}
+
+@export("redraw_line")
+pub fn line(mut px: [u32], w: i32, h: i32, ax: f64, ay: f64, bx: f64, by: f64, color: u32) {
+    redraw.line(mut px, size(w, h), whole(ax), whole(ay), whole(bx), whole(by), color)
+}
+
+@export("redraw_letter")
+pub fn letter(mut px: [u32], w: i32, h: i32, x: f64, y: f64, scale: i32, c: u32, color: u32) {
+    redraw.letter(mut px, size(w, h), whole(x), whole(y), scale.to_i64(), c, color)
+}
+
+/// Premultiplies an image. Returns 1 if every pixel is either opaque or invisible, so that it can
+/// be drawn without mixing.
+@export("redraw_prepare")
+pub fn prepare(mut img: [u32]) -> u32 {
+    let solid: u32 = 1
+    for i: u64 in 0..img.len {
+        let alpha = img[i] >> 24
+        if alpha != 0 && alpha != 255 { solid = 0 }
+    }
+    redraw.premultiply(mut img)
+    solid
+}
+
+/// `blend`: 0 cut, 1 mix, 2 add. `flip`: 1 left to right, 2 upside down, 3 both.
+@export("redraw_image")
+pub fn image(mut px: [u32], w: i32, h: i32, x: f64, y: f64, img: [u32], stride: i32, left: i32, top: i32, wide: i32, high: i32, blend: u32, flip: u32, opacity: u32) {
+    let part = redraw.Part { stride: stride.to_i64(), x: left.to_i64(), y: top.to_i64(), w: wide.to_i64(), h: high.to_i64() }
+    let how = match blend { 0 => redraw.Blend.Cut, 1 => redraw.Blend.Mix, _ => redraw.Blend.Add }
+    let look = redraw.Look { blend: how, flip_x: flip & 1 != 0, flip_y: flip & 2 != 0, opacity: opacity }
+    redraw.image(mut px, size(w, h), whole(x), whole(y), img, part, look)
+}

@@ -8,7 +8,14 @@ const LINE: u32 = 3
 const SPRITE: u32 = 4
 const FLIP: u32 = 5
 const TEXT: u32 = 6
-pub const KINDS: u32 = 8
+/// Sprites with alpha: opaque, half transparent and added.
+const MIX: u32 = 7
+const FADE: u32 = 8
+const GLOW: u32 = 9
+const CUT: u32 = 10
+/// Shapes of a translucent color.
+const RECT_MIX: u32 = 11
+pub const KINDS: u32 = 13
 
 const WORDS: str = "Año: ¿12?\nOK!"
 
@@ -43,6 +50,7 @@ pub fn draw(mut px: [u32], w: i64, h: i64, img: [u32], size: i64, kind: u32, cou
         let x = pick(mut seed, -size, w)
         let y = pick(mut seed, -size, h)
         let color = redraw.rgb(next(mut seed), next(mut seed), next(mut seed))
+        let flip = next(mut seed) >> 8
         if kind == CLEAR {
             if fast == 1 { redraw.clear(mut px, color) } else { naive.clear(mut px, color) }
         } else if kind == RECT {
@@ -60,6 +68,16 @@ pub fn draw(mut px: [u32], w: i64, h: i64, img: [u32], size: i64, kind: u32, cou
         } else if kind == TEXT {
             let scale = size / 8 + 1
             if fast == 1 { redraw.text(mut px, s, x, y, scale, WORDS, color) } else { naive.text(mut px, s, x, y, scale, WORDS, color) }
+        } else if kind >= MIX && kind <= CUT {
+            let blend = if kind == GLOW { redraw.Blend.Add } else if kind == CUT { redraw.Blend.Cut } else { redraw.Blend.Mix }
+            let look = redraw.Look { blend: blend, flip_x: flip & 1 == 1, flip_y: flip & 2 == 2, opacity: if kind == MIX { 255 } else { 100 } }
+            // A piece with one pixel less on each side, to exercise the stride of the image.
+            let edge: i64 = if size > 2 && flip & 4 == 4 { 1 } else { 0 }
+            let part = redraw.Part { stride: size, x: edge, y: edge, w: size - edge * 2, h: size - edge * 2 }
+            if fast == 1 { redraw.image(mut px, s, x, y, img, part, look) } else { naive.image(mut px, s, x, y, img, part, look) }
+        } else if kind == RECT_MIX {
+            let soft = color & 0x7fffffff
+            if fast == 1 { redraw.rect(mut px, s, x, y, size, size, soft) } else { naive.rect(mut px, s, x, y, size, size, soft) }
         } else {
             if fast == 1 { redraw.sprite_add(mut px, s, x, y, size, size, img) } else { naive.sprite_add(mut px, s, x, y, size, size, img) }
         }

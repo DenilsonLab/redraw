@@ -1,16 +1,38 @@
 /// The same drawing functions as `redraw`, written the obvious way: visit every pixel of the shape
-/// and check each one against the canvas. `rect`, `circle` and `line` are the code of `redraw` 0.1.
+/// and check each one against the canvas. `rect`, `circle` and `line` are the code of `redraw` 0.1, plus transparency.
 /// The tests compare both versions pixel by pixel, and the benchmark compares their speed.
 namespace naive
 
 pub fn clear(mut px: [u32], color: u32) {
-    for i: u64 in 0..px.len { px[i] = color }
+    for i: u64 in 0..px.len { px[i] = color | 0xff000000 }
 }
 
 pub fn pixel(mut px: [u32], s: redraw.Size, x: i64, y: i64, color: u32) {
     if x >= 0 && y >= 0 && x < s.w && y < s.h {
-        px[(y * s.w + x).to_u64()] = color
+        let at = (y * s.w + x).to_u64()
+        px[at] = if (color >> 24) == 255 { color } else { over(px[at], redraw.premultiplied(color)) }
     }
+}
+
+/// Mixes a premultiplied color with an opaque pixel, one channel at a time.
+fn over(old: u32, new: u32) -> u32 {
+    let keep = 256 - wide(new >> 24)
+    let r = (new & 255) + (((old & 255) * keep) >> 8)
+    let g = ((new >> 8) & 255) + ((((old >> 8) & 255) * keep) >> 8)
+    let b = ((new >> 16) & 255) + ((((old >> 16) & 255) * keep) >> 8)
+    redraw.rgb(r, g, b)
+}
+
+fn wide(alpha: u32) -> u32 { alpha + (alpha >> 7) }
+
+/// Multiplies each channel, alpha included, by an opacity from 0 to 255.
+fn fade(c: u32, opacity: u32) -> u32 {
+    let by = wide(opacity)
+    let r = ((c & 255) * by) >> 8
+    let g = (((c >> 8) & 255) * by) >> 8
+    let b = (((c >> 16) & 255) * by) >> 8
+    let a = ((c >> 24) * by) >> 8
+    redraw.rgba(r, g, b, a)
 }
 
 pub fn rect(mut px: [u32], s: redraw.Size, x: i64, y: i64, w: i64, h: i64, color: u32) {
@@ -22,7 +44,7 @@ pub fn rect(mut px: [u32], s: redraw.Size, x: i64, y: i64, w: i64, h: i64, color
     while yy < y1 {
         let xx = x0
         while xx < x1 {
-            px[(yy * s.w + xx).to_u64()] = color
+            pixel(mut px, s, xx, yy, color)
             xx += 1
         }
         yy += 1
@@ -72,6 +94,26 @@ pub fn sprite_flip(mut px: [u32], s: redraw.Size, x: i64, y: i64, w: i64, h: i64
         for col: i64 in 0..w {
             let c = img[(row * w + (w - 1 - col)).to_u64()]
             if (c >> 24) != 0 { pixel(mut px, s, x + col, y + row, c) }
+        }
+    }
+}
+
+pub fn image(mut px: [u32], s: redraw.Size, x: i64, y: i64, img: [u32], part: redraw.Part, look: redraw.Look) {
+    for row: i64 in 0..part.h {
+        for col: i64 in 0..part.w {
+            let xx = x + col
+            let yy = y + row
+            if xx >= 0 && yy >= 0 && xx < s.w && yy < s.h {
+                let from_x = part.x + (if look.flip_x { part.w - 1 - col } else { col })
+                let from_y = part.y + (if look.flip_y { part.h - 1 - row } else { row })
+                let new = img[(from_y * part.stride + from_x).to_u64()]
+                let at = (yy * s.w + xx).to_u64()
+                px[at] = match look.blend {
+                    redraw.Blend.Cut => if (new >> 24) == 0 || look.opacity == 0 { px[at] } else { new },
+                    redraw.Blend.Mix => over(px[at], fade(new, look.opacity)),
+                    redraw.Blend.Add => add(px[at], fade(new, look.opacity)),
+                }
+            }
         }
     }
 }
