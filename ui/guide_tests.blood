@@ -69,3 +69,42 @@ test "text from the state is never read as HTML" {
     let t = Tester.new("<p>{name}</p><input id=a value='{name}' placeholder='x'>", Demo { name: "<b>{draft}</b> \"&amp;'" })
     assert t.text("p") == "<b>{draft}</b> \"&amp;'" && t.value("#a") == "<b>{draft}</b> \"&amp;'" && t.count("b") == 0
 }
+
+test "every property and value in the table of GUIDE.md is accepted" {
+    provide { std.sys.SystemFs } {
+        let table = std.sys.Fs.read_text("ui/GUIDE.md")?.split("| Property | Values |")[1].split("Not supported")[0].clone()
+        let sheet = ""
+        let count: u64 = 0
+        for row in table.split("\n") {
+            let cells = row.split("|")
+            if cells.len() < 4 || !row.contains("`") { continue }
+            // Pieces with ";" belong to each property in turn, and one piece belongs to all.
+            let names = quoted(cells[1].clone())
+            let groups = cells[2].split("; ")
+            for i in 0..names.len() {
+                if names[i].starts_with("-") { continue }
+                let group = groups[if groups.len() == names.len() { i } else { 0 }].split("Also")[0].clone()
+                for value in quoted(group) { sheet.push("p { ${names[i]}: $value } "); count += 1 }
+            }
+        }
+        assert count > 90
+        let p = Page.new("<p>x</p>", sheet, "{}", Fonts.pixel(), 600, 400, 1.0)
+        let all = ""
+        for problem in p.problems { all.push(problem.message); all.push("\n") }
+        assert all == ""
+    }
+}
+
+/// What is between backticks. Lists of plain words are separate values.
+priv fn quoted(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts = text.split("`")
+    for i in 0..parts.len() {
+        if i % 2 == 0 { continue }
+        let one = parts[i].clone()
+        let digits = false
+        for k in 0..one.len() { let b = one.byte(k); if b >= '0' && b <= '9' || b == '(' || b == ':' { digits = true } }
+        if digits { out.push(one) } else { for w in one.split(" ") { out.push(w.clone()) } }
+    }
+    out
+}

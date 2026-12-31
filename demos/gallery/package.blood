@@ -1,0 +1,8 @@
+/// Every control and a set of components to copy.
+Package {
+    name: "gallery"
+    version: "0.1.0"
+    entry: "gallery.main"
+    deps: [Dep { name: "redraw_ui", caps: [.Fs, .Net, .Env, .Clock, .Stdio], allow_ffi: true }]
+    caps: [.Fs, .Net, .Env, .Clock, .Stdio]
+}

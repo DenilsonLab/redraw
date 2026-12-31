@@ -1,6 +1,6 @@
 # Redraw UI: the whole API
 
-Everything needed to write a program, in one page. It is meant to be read by people and pasted into the context of an AI assistant.
+Everything needed to write a program, in one page. Tabs, menus, notices, switches, charts and a calendar are in [COMPONENTS.md](COMPONENTS.md), ready to copy. It is meant to be read by people and pasted into the context of an AI assistant.
 
 Redraw UI opens desktop windows from Blood. HTML gives the structure, CSS the look, and a Blood struct the state. There is no JavaScript: elements send named events to one Blood function.
 
@@ -155,16 +155,41 @@ Notes:
 
 Selectors: `tag .class #id [attr] [attr="x"] *`, descendants, `>`, lists with commas, and `:hover :active :focus :disabled :checked :root :first-child :last-child :nth-child()`. Also `@media (min-width: 600px)` and `max-width`, `--variables` with `var()`, and `!important`.
 
-Units: `px % em rem vw vh`. Every box is `border-box`.
+Units: `px % em rem vw vh`. 1 `rem` is 14 px, the normal size of the text. Every box is `border-box`.
 
-Properties:
+Properties and their values. *Length* is a number with a unit; *color* is `#3b82f6`, `#3b82f680`, `rgb(59 130 246 / 50%)`, `rgba(59, 130, 246, 0.5)`, `transparent`, `currentcolor`, or a common name such as `white`, `gray` or `tomato`. No `hsl()`.
 
-- Boxes: `display` (`block inline inline-block flex grid table none`), `width height min-* max-* margin padding border border-radius box-shadow outline overflow opacity visibility`
-- Flex: `flex flex-direction flex-wrap justify-content align-items align-self gap`
-- Grid: `grid-template-columns` (`200px 1fr auto`, `repeat(3, 1fr)`), `grid-column: span 2`, `gap`
-- Position: `position` (`relative absolute fixed`), `top right bottom left inset z-index`
-- Text: `color font-family font-size font-weight font-style line-height letter-spacing text-align text-decoration text-transform text-overflow white-space`
-- Other: `background` (a color), `accent-color cursor list-style`
+| Property | Values |
+|---|---|
+| `display` | `block inline inline-block flex grid table none` |
+| `width height min-width max-width min-height max-height` | Length, `auto` |
+| `margin padding inset`, each also with `-top -right -bottom -left` except `inset` | 1 to 4 lengths. Also an automatic margin: `margin: 0 auto` centers. |
+| `border`, `border-top`… | `1px solid #ccc`, `none`. Only `solid`. Also `border-width border-style border-color` |
+| `border-radius` | 1 to 4 lengths |
+| `outline`, `outline-offset` | `2px solid red`, `none`; `2px` |
+| `box-shadow` | `0 2px 8px rgba(0,0,0,0.2)`, `none`. Only one, and outside |
+| `overflow overflow-x overflow-y` | `visible hidden auto scroll` |
+| `opacity` | 0 to 1 |
+| `visibility` | `visible hidden` |
+| `flex` | `1`, `none`, `1 0 200px`. Also `flex-grow flex-shrink flex-basis` |
+| `flex-direction`, `flex-wrap` | `row column`; `nowrap wrap` |
+| `justify-content` | `flex-start center flex-end space-between space-around space-evenly` |
+| `align-items align-self` | `stretch flex-start center flex-end baseline` |
+| `gap row-gap column-gap` | Length |
+| `grid-template-columns` | `200px 1fr auto`, `repeat(3, 1fr)` |
+| `grid-column` | `span 2`, `1 / -1` for the whole row |
+| `position` | `static relative absolute fixed` |
+| `top right bottom left`, `z-index` | Length; a whole number |
+| `color background accent-color` | Color |
+| `font-family` | A list of names, `sans-serif serif monospace` |
+| `font-size letter-spacing` | Length |
+| `font-weight`, `font-style` | `normal bold`, or 100 to 900, bold from 600; `normal italic` |
+| `line-height` | A number, or a length |
+| `text-align` | `left center right` |
+| `text-decoration`, `text-transform` | `none underline line-through`; `none uppercase` |
+| `white-space`, `text-overflow` | `normal nowrap pre pre-wrap`; `clip ellipsis` |
+| `cursor` | `default pointer text move ew-resize ns-resize wait not-allowed` |
+| `list-style` | `disc none`. Also numbers, which come with `ol` |
 
 Not supported: `calc()`, gradients, background images, `float`, `transform`, transitions and animations.
 
