@@ -6,7 +6,7 @@ Ventanas de escritorio para [Blood](https://blood-lang.org), descritas con HTML 
 
 ![Un programa de inventario con menú lateral, cifras, buscador y tabla](../docs/ui-inventory.png)
 
-Hoy funciona en Linux, con X11 y también en escritorios Wayland gracias a XWayland. Después vendrá Windows.
+Funciona en Linux, con X11 y también en escritorios Wayland gracias a XWayland, y en Windows 10 (1703) o posterior. El mismo programa sirve para los dos sin cambios. La versión de Windows está probada con Wine, todavía no en un Windows real.
 
 ## Una ventana con un botón
 
@@ -26,7 +26,7 @@ fn on(mut a: App, move e: redraw_ui.Event, mut _c: redraw_ui.Ctl) {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } { redraw_ui.run(redraw_ui.Window { title: "Contador" }, PAGE, App {}, on) }
+    provide { std.sys.Host, redraw_ui.Desktop } { redraw_ui.run(redraw_ui.Window { title: "Contador" }, PAGE, App {}, on) }
 }
 ```
 
@@ -89,7 +89,7 @@ A 60 imágenes por segundo hay 16,7 ms para cada una. Solo se dibujan y envían 
 
 ## Cómo está hecha
 
-Cada archivo hace una cosa, y solo los dos últimos saben de ventanas:
+Cada archivo hace una cosa, y solo los últimos saben de ventanas:
 
 | Archivo | Qué hace |
 |---|---|
@@ -102,15 +102,20 @@ Cada archivo hace una cosa, y solo los dos últimos saben de ventanas:
 | `page.blood`, `edit.blood` | Puntero, teclado, foco y campos de texto |
 | `testing.blood` | `Tester` e imágenes de una página |
 | `app.blood` | El ciclo del programa |
+| `window.blood` | Lo que una ventana le cuenta a la página, igual en todos los sistemas |
 | `x11.blood`, `keys.blood` | La ventana en Linux |
+| `win.blood` | La ventana en Windows |
 
-Otro sistema solo necesita un archivo como `x11.blood`.
+Otro sistema solo necesita un archivo como `win.blood`.
 
-Blood tiene un paquete oficial `ui` que dibuja con la tarjeta gráfica y necesita `wgpu-native`. Redraw UI solo necesita el procesador y lo que ya trae un escritorio Linux.
+Blood tiene un paquete oficial `ui` que dibuja con la tarjeta gráfica y necesita `wgpu-native`. Redraw UI solo necesita el procesador y lo que ya trae un escritorio Linux o Windows.
+
+En Linux el programa habla con la pantalla por un socket y no llama a ninguna función ajena. En Windows la única forma de tener una ventana es llamar al sistema, así que `win.blood` llama a `user32`, `gdi32` y `kernel32`, que están en todos los Windows. Por eso los programas escriben `allow_ffi: true` y entregan `redraw_ui.Desktop`. No hay código C.
 
 ## Limitaciones
 
-- De momento, solo Linux. Aún no hay ventana para Windows ni macOS.
+- Aún no hay ventana para macOS.
+- En Windows, la página y sus eventos `tick` se detienen mientras se arrastra la ventana por el título. Al cambiar su tamaño siguen. Si se apaga Windows, el programa puede acabar sin su evento `closing`.
 - Una ventana por programa. Los diálogos van dentro. No hay selector de archivos ni menú del sistema.
 - Sin JavaScript. No es un navegador y no abre sitios web.
 - Sin animaciones, degradados, `transform` ni `calc()`. La guía tiene la lista del CSS que funciona.

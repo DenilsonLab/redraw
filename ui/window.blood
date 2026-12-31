@@ -1,0 +1,31 @@
+/// What the window of any system tells the page. A new system only has to produce these and draw
+/// areas, as `x11.blood` and `win.blood` do.
+namespace redraw_ui
+
+enum Happening {
+    Resize { w: i64, h: i64 }
+    /// The window went to a monitor with other pixels per inch.
+    Scale { scale: f32 }
+    Move { x: i64, y: i64 }
+    Down { x: i64, y: i64, clicks: u64, shift: bool }
+    Up { x: i64, y: i64 }
+    /// In notches of the wheel.
+    Wheel { x: i64, y: i64, dx: f32, dy: f32 }
+    Press { key: Key, mods: Mods }
+    Text { s: str }
+    Paste { s: str }
+    Expose
+    Leave
+    Close
+}
+
+/// To tell double and triple clicks.
+@derive(Copy)
+struct Click { time: u32 = 0, x: i64 = 0, y: i64 = 0, count: u64 = 0 }
+
+/// Counts one more click: 1, 2 or 3 in a row.
+fn Click.next(mut c: Click, time: u32, ms: u32, x: i64, y: i64) -> u64 {
+    let again = c.count > 0 && time.wrapping_sub(c.time) < ms && std.i64.abs(x - c.x) < 5 && std.i64.abs(y - c.y) < 5
+    c = Click { time, x, y, count: if again { c.count % 3 + 1 } else { 1 } }
+    c.count
+}

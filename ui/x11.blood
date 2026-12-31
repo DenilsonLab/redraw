@@ -2,22 +2,6 @@
 /// needs no library. On Wayland it goes through XWayland, which desktops bring along.
 namespace redraw_ui
 
-/// What a window tells the program. Another system only has to produce these and draw areas.
-enum Happening {
-    Resize { w: i64, h: i64 }
-    Move { x: i64, y: i64 }
-    Down { x: i64, y: i64, clicks: u64, shift: bool }
-    Up { x: i64, y: i64 }
-    /// In notches of the wheel.
-    Wheel { x: i64, y: i64, dx: f32, dy: f32 }
-    Press { key: Key, mods: Mods }
-    Text { s: str }
-    Paste { s: str }
-    Expose
-    Leave
-    Close
-}
-
 struct Screen {
     fd: std.os.Fd
     poller: std.sys.Poller
@@ -45,10 +29,6 @@ struct Screen {
     last_click: Click = Click {}
     broken: bool = false
 }
-
-/// To tell double and triple clicks.
-@derive(Copy)
-struct Click { time: u32 = 0, x: i64 = 0, y: i64 = 0, count: u64 = 0 }
 
 @derive(Copy)
 struct Atoms { protocols: u32 = 0, delete: u32 = 0, ping: u32 = 0, name: u32 = 0, utf8: u32 = 0, clipboard: u32 = 0, targets: u32 = 0, paste: u32 = 0, incr: u32 = 0 }
@@ -384,11 +364,7 @@ fn Screen.handle(mut s: Screen, m: Vec<u8>, mut out: Vec<Happening>) needs { std
             let sideways = (state & 1) != 0
             match code {
                 1 => {
-                    let time = le32(m, 4)
-                    let last = s.last_click
-                    let again = time.wrapping_sub(last.time) < 400 && std.i64.abs(x - last.x) < 5 && std.i64.abs(y - last.y) < 5
-                    let clicks = if again { last.count % 3 + 1 } else { 1u64 }
-                    s.last_click = Click { time, x, y, count: clicks }
+                    let clicks = s.last_click.next(le32(m, 4), 400, x, y)
                     out.push(.Down { x, y, clicks, shift: (state & 1) != 0 })
                 }
                 4 | 5 => { let d: f32 = if code == 4 { -1.0 } else { 1.0 }; out.push(.Wheel { x, y, dx: if sideways { d } else { 0.0 }, dy: if sideways { 0.0 } else { d } }) }

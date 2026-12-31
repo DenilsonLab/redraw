@@ -25,7 +25,7 @@ You don't need Blood: [`js/`](js/README.md) has a package for browsers and Node,
 
 ## Desktop windows
 
-[**Redraw UI**](ui/README.md) makes desktop programs in Blood with HTML and CSS: windows, buttons, forms, tables and dialogs, drawn with this library and with no others. Linux for now.
+[**Redraw UI**](ui/README.md) makes desktop programs in Blood with HTML and CSS: windows, buttons, forms, tables and dialogs, drawn with this library and with no others. For Linux and Windows.
 
 ![A stock manager made with Redraw UI](docs/ui-inventory.png)
 

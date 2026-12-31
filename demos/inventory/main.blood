@@ -238,7 +238,7 @@ fn on(mut a: App, move e: redraw_ui.Event, mut _c: redraw_ui.Ctl) {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } { redraw_ui.run(redraw_ui.Window { title: "Stockroom", w: 860, h: 580 }, PAGE, sample(), on) }
+    provide { std.sys.Host, redraw_ui.Desktop } { redraw_ui.run(redraw_ui.Window { title: "Stockroom", w: 860, h: 580 }, PAGE, sample(), on) }
 }
 
 priv fn open() -> redraw_ui.Tester<App> { redraw_ui.Tester.new(PAGE, sample()) }

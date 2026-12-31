@@ -13,7 +13,7 @@ Package {
     name: "hello"
     version: "0.1.0"
     entry: "hello.main"
-    deps: [Dep { name: "redraw_ui", caps: [.Fs, .Net, .Env, .Clock, .Stdio] }]
+    deps: [Dep { name: "redraw_ui", caps: [.Fs, .Net, .Env, .Clock, .Stdio], allow_ffi: true }]
     caps: [.Fs, .Net, .Env, .Clock, .Stdio]
 }
 ```
@@ -60,7 +60,7 @@ fn on(mut a: App, move e: redraw_ui.Event, mut c: redraw_ui.Ctl) {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, redraw_ui.Desktop } {
         redraw_ui.run(redraw_ui.Window { title: "Hello", w: 420, h: 360 }, PAGE, App {}, on)
     }
 }
@@ -231,6 +231,8 @@ A form in two columns:
 | `t.text("h1")`, `t.value("#name")` | What an element shows, or what a control holds |
 | `t.count(".row")`, `t.is_visible("dialog")` | How many match, and whether it can be seen |
 | `t.state`, `t.ctl` | The state, and what was asked of the window |
+
+The same program runs on Linux and on Windows. `allow_ffi: true` in the package and `redraw_ui.Desktop` in `main` are always needed: on Windows they let the library call the system, on Linux they do nothing. On Windows, page mistakes go to the console, or to a message box if there is none. For a program with its own icon there, add `windows: Windows { icon: "app.ico" }` to its package.
 
 To see a page without a screen, run the program with `REDRAW_UI_SHOT=page.png`: it writes a picture and exits. `REDRAW_UI_SCALE=2` doubles the size.
 

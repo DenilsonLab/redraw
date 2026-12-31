@@ -105,7 +105,7 @@ fn load() -> App needs { std.sys.Fs } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, redraw_ui.Desktop } {
         let window = redraw_ui.Window { title: "Tasks", w: 460, h: 560 }
         redraw_ui.run(window, PAGE, load(), on_and_save)
     }

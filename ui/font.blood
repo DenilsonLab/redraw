@@ -41,15 +41,15 @@ struct Fonts {
 /// Only the pixel font. Texts measure the same on every machine, which is good for tests.
 fn Fonts.pixel() -> Fonts { Fonts {} }
 
-priv const SANS: str = "inter ubuntu ubuntusans notosans dejavusans liberationsans opensans roboto carlito freesans arial"
-priv const SERIF: str = "notoserif dejavuserif liberationserif freeserif timesnewroman"
-priv const MONO: str = "jetbrainsmono ubuntumono notosansmono dejavusansmono liberationmono freemono couriernew"
+priv const SANS: str = "segoeui inter ubuntu ubuntusans notosans dejavusans liberationsans opensans roboto carlito freesans arial"
+priv const SERIF: str = "notoserif dejavuserif liberationserif freeserif timesnewroman times"
+priv const MONO: str = "cascadiamono consola jetbrainsmono ubuntumono notosansmono dejavusansmono liberationmono freemono couriernew cour"
 
 /// Loads what the page needs. `wanted` are the values of `font-family` in its CSS.
 fn Fonts.system(wanted: Vec<str>) -> Fonts needs { std.sys.Fs, std.sys.Env } {
     let files: Vec<(str, str)> = []
     let home = std.sys.Env.var("HOME") ?? ""
-    for dir in ["/usr/share/fonts", "/usr/local/share/fonts", "$home/.local/share/fonts", "$home/.fonts"] { find_fonts(dir, 0, mut files) }
+    for dir in ["/usr/share/fonts", "/usr/local/share/fonts", "$home/.local/share/fonts", "$home/.fonts", "${std.sys.Env.var("SystemRoot") ?? ""}/Fonts", "${std.sys.Env.var("LOCALAPPDATA") ?? ""}/Microsoft/Windows/Fonts"] { find_fonts(dir, 0, mut files) }
     let f = Fonts {}
     let paths: Vec<str> = []
     let all: Vec<str> = ["sans-serif", "monospace"]
@@ -60,7 +60,7 @@ fn Fonts.system(wanted: Vec<str>) -> Fonts needs { std.sys.Fs, std.sys.Env } {
         let bold = f.load_first(list, true, files, mut paths)
         f.families.push(Family { name: list.clone(), plain, bold: if bold == 0 { plain } else { bold } })
     }
-    for name in ["dejavusans", "notosanssymbols2", "freesans"] {
+    for name in ["dejavusans", "notosanssymbols2", "freesans", "seguisym"] {
         let id = f.load(name, false, files, mut paths)
         if id != 0 { f.spare.push(id) }
     }

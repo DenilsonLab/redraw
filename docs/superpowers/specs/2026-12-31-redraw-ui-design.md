@@ -31,3 +31,10 @@ El usuario eligió el 1, con Linux primero y Windows después.
 - **Repintado:** el árbol se recalcula al cambiar el estado. Se comparan las listas de dibujo anterior y nueva, y solo se pintan las diferencias.
 - **Errores:** con línea, columna y sugerencia. El programa no abre la ventana si el HTML o el CSS tienen errores.
 - **Fuentes:** las TrueType instaladas en el sistema; si no hay, la de Redraw.
+
+## Windows, added after the Linux version
+
+- `win.blood` calls `user32`, `gdi32` and `kernel32` from Blood, with no C code. `main` provides `redraw_ui.Desktop` for it.
+- All messages are read from the queue, so there is no window function of our own. Size, scale and closing are looked up after each batch, because Windows tells them only to that function.
+- The library drags the borders itself. The default function of Windows would keep the program stopped until the button goes up.
+- Tested with Wine 9: typing, Alt Gr, dead keys, clipboard, borders, maximize, minimize, 150 % scale, closing.

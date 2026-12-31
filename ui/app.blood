@@ -53,14 +53,16 @@ fn pump<S: std.Json + std.Storable>(mut p: Page, mut state: S, mut ctl: Ctl, on:
 ///
 /// With the variable `REDRAW_UI_SHOT=file.png`, it writes a picture of the page instead.
 pub fn run<S: std.Json + std.Storable>(window: Window, html: str, move start: S, on: (mut S, move Event, mut Ctl) -> ()) -> u8
-    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, Desktop } {
     let state = move start
     let shot = std.sys.Env.var("REDRAW_UI_SHOT") ?? ""
     let scale = std.f64.clamp(std.num.parse_f64(std.sys.Env.var("REDRAW_UI_SCALE") ?? "") ?? 1.0, 0.5, 4.0).to_f32()
     let page = Page.new(html, window.css, std.json.encode(state), Fonts.system(wanted_fonts(html, window.css)), whole(window.w.to_f32() * scale), whole(window.h.to_f32() * scale), scale)
     page.load_pictures()
     if page.problems.len() > 0 {
-        page.report(0)
+        let all: Vec<str> = []
+        for problem in page.problems { all.push(problem.text()) }
+        complain(std.text.join(all, "\n"))
         return 2
     }
     if shot.len() > 0 {
@@ -70,10 +72,24 @@ pub fn run<S: std.Json + std.Storable>(window: Window, html: str, move start: S,
         if !ok { std.sys.Stdio.eprintln("Can't write $shot.") }
         return if ok { 0 } else { 2 }
     }
-    match Screen.open(window.title, window.w, window.h) {
-        .Err(why) => { std.sys.Stdio.eprintln(why); 2 }
-        .Ok(screen) => { serve(move screen, mut page, mut state, window.tick_ms, on); 0 }
+    let life = Life { page, state, ctl: Ctl {}, tick_ms: window.tick_ms, last: std.sys.Clock.now() }
+    if std.os.target() is .Windows {
+        match WinScreen.open(window.title, window.w, window.h) {
+            .Err(why) => { complain(why); 2 }
+            .Ok(screen) => { live_on_windows(move screen, mut life, on); 0 }
+        }
+    } else {
+        match Screen.open(window.title, window.w, window.h) {
+            .Err(why) => { complain(why); 2 }
+            .Ok(screen) => { live_on_x11(move screen, mut life, on); 0 }
+        }
     }
+}
+
+/// Tells a mistake that keeps the program from starting.
+priv fn complain(text: str) needs { std.sys.Stdio, Desktop } {
+    if std.os.target() is .Windows { if !win_console() { win_alert(text); return } }
+    std.sys.Stdio.eprintln(text)
 }
 
 /// Writes the mistakes from number `from` on.
@@ -81,69 +97,129 @@ fn Page.report(p: Page, from: u64) needs { std.sys.Stdio } {
     for i in from..p.problems.len() { std.sys.Stdio.eprintln(p.problems[i].text()) }
 }
 
-priv fn serve<S: std.Json + std.Storable>(move screen: Screen, mut p: Page, mut state: S, tick_ms: u64, on: (mut S, move Event, mut Ctl) -> ())
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
-    let ctl = Ctl {}
-    if screen.scale != p.scale {
-        p.scale = screen.scale
-        let (w, h) = (p.canvas.size.w.to_f32() * screen.scale, p.canvas.size.h.to_f32() * screen.scale)
-        p.resize(whole(w), whole(h))
+/// A running program. Each system repeats the same round: `before`, show what changed, wait and
+/// `after`.
+struct Life<S> {
+    page: Page
+    state: S
+    ctl: Ctl
+    tick_ms: u64
+    last: u64
+    /// Milliseconds since the last "tick".
+    since: u64 = 0
+}
+
+/// Brings the picture up to date. Returns the areas that changed and how long to wait at most.
+fn Life.before<S: std.Json + std.Storable>(mut l: Life<S>) -> (Vec<Area>, Option<u64>) needs { std.sys.Fs, std.sys.Stdio } {
+    let told = l.page.problems.len()
+    let next = l.page.tick(0)
+    let areas = l.page.frame()
+    l.page.load_pictures()
+    l.page.report(told)
+    if l.page.stale != .Nothing { next = .Some(0) }
+    if l.tick_ms > 0 {
+        let left = if l.since >= l.tick_ms { 0 } else { l.tick_ms - l.since }
+        next = .Some(std.num.min(next ?? left, left))
     }
-    let last = std.sys.Clock.now()
-    let since: u64 = 0
-    while !ctl.closing {
-        let told = p.problems.len()
-        let next = p.tick(0)
-        let areas = p.frame()
-        p.load_pictures()
-        p.report(told)
-        for a in areas { screen.show(p.canvas, a) }
-        screen.set_cursor(p.cursor())
-        if p.stale != .Nothing { next = .Some(0) }
-        if tick_ms > 0 {
-            let left = if since >= tick_ms { 0 } else { tick_ms - since }
-            next = .Some(std.num.min(next ?? left, left))
-        }
-        let happened = screen.wait(next)
-        let now = std.sys.Clock.now()
-        // Keeps the part of a millisecond that is left for the next round.
-        let passed = (now - last) / 1000000
-        last += passed * 1000000
-        let _ = p.tick(passed)
-        for h in happened {
-            match h {
-                .Resize { w, h } => p.resize(w, h),
-                .Move { x, y } => p.pointer_move(x, y),
-                .Down { x, y, clicks, shift } => p.pointer_down(x, y, clicks, shift),
-                .Up { x, y } => p.pointer_up(x, y),
-                .Wheel { x, y, dx, dy } => p.wheel(x, y, dx * 60.0 * p.scale, dy * 60.0 * p.scale),
-                .Press { key, mods } => p.key(key, mods),
-                .Text(t) => p.text(t),
-                .Paste(t) => p.paste(t),
-                .Expose => p.whole_frame = true,
-                .Leave => p.pointer_move(-1, -1),
-                .Close => ctl.closing = true,
-            }
-            pump(mut p, mut state, mut ctl, on)
-        }
-        if p.wants_paste {
-            p.wants_paste = false
+    (areas, next)
+}
+
+/// Gives the page what happened, and the program the events that come out of it.
+fn Life.after<S: std.Json + std.Storable>(mut l: Life<S>, happened: Vec<Happening>, on: (mut S, move Event, mut Ctl) -> ()) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    // Keeps the part of a millisecond that is left for the next round.
+    let passed = (now - l.last) / 1000000
+    l.last += passed * 1000000
+    let _ = l.page.tick(passed)
+    for h in happened { l.happen(h, on) }
+    l.since += passed
+    if l.tick_ms > 0 && l.since >= l.tick_ms {
+        l.since = l.since % l.tick_ms
+        l.page.events.push(Event { name: "tick" })
+        pump(mut l.page, mut l.state, mut l.ctl, on)
+    }
+}
+
+fn Life.happen<S: std.Json + std.Storable>(mut l: Life<S>, h: Happening, on: (mut S, move Event, mut Ctl) -> ()) {
+    match h {
+        .Resize { w, h: tall } => l.page.resize(w, tall),
+        .Scale(scale) => l.scale(scale),
+        .Move { x, y } => l.page.pointer_move(x, y),
+        .Down { x, y, clicks, shift } => l.page.pointer_down(x, y, clicks, shift),
+        .Up { x, y } => l.page.pointer_up(x, y),
+        .Wheel { x, y, dx, dy } => l.page.wheel(x, y, dx * 60.0 * l.page.scale, dy * 60.0 * l.page.scale),
+        .Press { key, mods } => l.page.key(key, mods),
+        .Text(t) => l.page.text(t),
+        .Paste(t) => l.page.paste(t),
+        .Expose => l.page.whole_frame = true,
+        .Leave => l.page.pointer_move(-1, -1),
+        .Close => l.ctl.closing = true,
+    }
+    pump(mut l.page, mut l.state, mut l.ctl, on)
+}
+
+/// Changes how many pixels of the screen a CSS pixel takes, with the page as big as before.
+fn Life.scale<S: std.Json + std.Storable>(mut l: Life<S>, scale: f32) {
+    if scale == l.page.scale { return }
+    let by = scale / l.page.scale
+    l.page.scale = scale
+    l.page.resize(whole(l.page.canvas.size.w.to_f32() * by), whole(l.page.canvas.size.h.to_f32() * by))
+}
+
+/// Text for the clipboard, from the page or from the program.
+fn Life.copied<S: std.Json + std.Storable>(mut l: Life<S>) -> Option<str> {
+    let own = std.mem.replace(mut l.ctl.copied, .None)
+    let typed = std.mem.replace(mut l.page.copied, .None)
+    if own.is_some() { own } else { typed }
+}
+
+/// The last events, when the window closes.
+fn Life.end<S: std.Json + std.Storable>(mut l: Life<S>, on: (mut S, move Event, mut Ctl) -> ()) {
+    l.page.leave_field()
+    l.page.events.push(Event { name: "closing" })
+    pump(mut l.page, mut l.state, mut l.ctl, on)
+}
+
+priv fn live_on_x11<S: std.Json + std.Storable>(move screen: Screen, mut l: Life<S>, on: (mut S, move Event, mut Ctl) -> ())
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    l.scale(screen.scale)
+    while !l.ctl.closing {
+        let (areas, next) = l.before()
+        for a in areas { screen.show(l.page.canvas, a) }
+        screen.set_cursor(l.page.cursor())
+        l.after(screen.wait(next), on)
+        if std.mem.replace(mut l.page.wants_paste, false) {
             let own: Vec<Happening> = []
             screen.ask_paste(mut own)
-            for h in own { if h is .Paste(t) { p.paste(t); pump(mut p, mut state, mut ctl, on) } }
+            for h in own { l.happen(h, on) }
         }
-        since += passed
-        if tick_ms > 0 && since >= tick_ms {
-            since = since % tick_ms
-            p.events.push(Event { name: "tick" })
-            pump(mut p, mut state, mut ctl, on)
-        }
-        if std.mem.replace(mut p.copied, .None) is .Some(text) { screen.copy_text(text) }
-        if std.mem.replace(mut ctl.copied, .None) is .Some(text) { screen.copy_text(text) }
-        if std.mem.replace(mut ctl.new_title, .None) is .Some(title) { screen.set_title(title) }
+        if l.copied() is .Some(text) { screen.copy_text(text) }
+        if std.mem.replace(mut l.ctl.new_title, .None) is .Some(title) { screen.set_title(title) }
     }
-    p.leave_field()
-    p.events.push(Event { name: "closing" })
-    pump(mut p, mut state, mut ctl, on)
+    l.end(on)
+    screen.close()
+}
+
+priv fn live_on_windows<S: std.Json + std.Storable>(move screen: WinScreen, mut l: Life<S>, on: (mut S, move Event, mut Ctl) -> ())
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, Desktop } {
+    l.scale(screen.scale)
+    let hidden = true
+    while !l.ctl.closing {
+        let (areas, next) = l.before()
+        for a in areas { screen.show(l.page.canvas, a) }
+        if hidden { hidden = false; screen.appear(); screen.show(l.page.canvas, l.page.canvas.all()) }
+        screen.set_cursor(l.page.cursor())
+        l.after(screen.wait(next), on)
+        if std.mem.replace(mut l.page.wants_paste, false) {
+            let own: Vec<Happening> = []
+            screen.ask_paste(mut own)
+            for h in own { l.happen(h, on) }
+        }
+        if l.copied() is .Some(text) { screen.copy_text(text) }
+        if std.mem.replace(mut l.ctl.new_title, .None) is .Some(title) { screen.set_title(title) }
+    }
+    l.end(on)
+    // Windows keeps it after the program ends.
+    if l.copied() is .Some(text) { screen.copy_text(text) }
     screen.close()
 }

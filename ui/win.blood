@@ -1,0 +1,418 @@
+/// A window on Windows. Calls the system directly, with no C code and no library in between.
+///
+/// Every message arrives through the queue of the window, so no function has to be handed to
+/// Windows: the class of the window uses the default one of the system. That function doesn't
+/// return while someone drags a border, so this file moves the borders itself and the page
+/// follows the size live.
+namespace redraw_ui
+
+/// The window system of the computer. `main` provides it next to `std.sys.Host`. On Linux it does
+/// nothing, because the window speaks with the display through a socket.
+@target(os: "windows")
+pub extern service Desktop {
+    priv fn module(name: u64) -> u64 = "GetModuleHandleW"
+    priv fn library(@ptr name: [u16]) -> u64 = "LoadLibraryW"
+    priv fn address(module: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress"
+    priv fn std_handle(which: u32) -> u64 = "GetStdHandle"
+    priv fn attach_console(process: u32) -> i32 = "AttachConsole"
+    priv fn alloc(flags: u32, bytes: u64) -> u64 = "GlobalAlloc"
+    priv fn free(memory: u64) -> u64 = "GlobalFree"
+    priv fn lock(memory: u64) -> u64 = "GlobalLock"
+    priv fn unlock(memory: u64) -> i32 = "GlobalUnlock"
+    priv fn size_of(memory: u64) -> u64 = "GlobalSize"
+    priv fn put(to: u64, @ptr from: [u16], bytes: u64) = "RtlMoveMemory"
+    priv fn take(@ptr mut to: [u16], from: u64, letters: i32) -> u64 = "lstrcpynW"
+
+    priv fn register(class: WinClass) -> u16 = "RegisterClassExW"
+    priv fn create(more: u32, class: u64, @ptr title: [u16], style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, module: u64, data: u64) -> u64 = "CreateWindowExW"
+    priv fn destroy(window: u64) -> i32 = "DestroyWindow"
+    priv fn exists(window: u64) -> i32 = "IsWindow"
+    priv fn is_minimized(window: u64) -> i32 = "IsIconic"
+    priv fn show(window: u64, how: i32) -> i32 = "ShowWindow"
+    priv fn title(window: u64, @ptr title: [u16]) -> i32 = "SetWindowTextW"
+    priv fn inside(window: u64, mut area: WinRect) -> i32 = "GetClientRect"
+    priv fn outside(window: u64, mut area: WinRect) -> i32 = "GetWindowRect"
+    priv fn place(window: u64, after: u64, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32 = "SetWindowPos"
+    priv fn setting(which: u32, number: u32, mut area: WinRect, save: u32) -> i32 = "SystemParametersInfoW"
+    priv fn aware(how: i64) -> i32 = "SetProcessDpiAwarenessContext"
+    priv fn system_dpi() -> u32 = "GetDpiForSystem"
+    priv fn dpi(window: u64) -> u32 = "GetDpiForWindow"
+    priv fn frame(mut area: WinRect, style: u32, menu: i32, more: u32, dpi: u32) -> i32 = "AdjustWindowRectExForDpi"
+
+    priv fn next(mut m: WinMessage, window: u64, first: u32, last: u32, how: u32) -> i32 = "PeekMessageW"
+    priv fn letters(m: WinMessage) -> i32 = "TranslateMessage"
+    priv fn default(m: WinMessage) -> i64 = "DispatchMessageW"
+    priv fn sleep(count: u32, handles: u64, ms: u32, wake: u32, flags: u32) -> u32 = "MsgWaitForMultipleObjectsEx"
+    priv fn key_state(key: i32) -> i16 = "GetKeyState"
+    priv fn key_letter(key: u32, how: u32) -> u32 = "MapVirtualKeyW"
+    priv fn click_ms() -> u32 = "GetDoubleClickTime"
+    priv fn capture(window: u64) -> u64 = "SetCapture"
+    priv fn release() -> i32 = "ReleaseCapture"
+    priv fn track(mut t: WinTrack) -> i32 = "TrackMouseEvent"
+    priv fn to_inside(window: u64, mut p: WinPoint) -> i32 = "ScreenToClient"
+    priv fn pointer(mut p: WinPoint) -> i32 = "GetCursorPos"
+    priv fn icon(module: u64, id: u64) -> u64 = "LoadIconW"
+    priv fn cursor(module: u64, id: u64) -> u64 = "LoadCursorW"
+    priv fn set_cursor(cursor: u64) -> u64 = "SetCursor"
+
+    priv fn open_clip(window: u64) -> i32 = "OpenClipboard"
+    priv fn close_clip() -> i32 = "CloseClipboard"
+    priv fn empty_clip() -> i32 = "EmptyClipboard"
+    priv fn read_clip(kind: u32) -> u64 = "GetClipboardData"
+    priv fn write_clip(kind: u32, memory: u64) -> u64 = "SetClipboardData"
+
+    priv fn message_box(window: u64, @ptr text: [u16], @ptr title: [u16], kind: u32) -> i32 = "MessageBoxW"
+    priv fn paper(window: u64) -> u64 = "GetDC"
+    priv fn drop_paper(window: u64, paper: u64) -> i32 = "ReleaseDC"
+    priv fn draw(paper: u64, x: i32, y: i32, w: u32, h: u32, from_x: i32, from_y: i32, first: u32, rows: u32, @ptr px: [u32], info: WinPicture, colors: u32) -> i32 = "SetDIBitsToDevice"
+}
+
+@derive(Copy)
+@repr(C)
+struct WinPoint { x: i32 = 0, y: i32 = 0 }
+
+@derive(Copy, Eq, Show)
+@repr(C)
+struct WinRect { x0: i32 = 0, y0: i32 = 0, x1: i32 = 0, y1: i32 = 0 }
+
+@derive(Copy)
+@repr(C)
+struct WinMessage { window: u64 = 0, kind: u32 = 0, a: u64 = 0, b: i64 = 0, time: u32 = 0, x: i32 = 0, y: i32 = 0, own: u32 = 0 }
+
+@derive(Copy)
+@repr(C)
+struct WinTrack { size: u32 = 24, flags: u32 = 2, window: u64 = 0, hover: u32 = 0 }
+
+@derive(Copy)
+@repr(C)
+struct WinClass { size: u32 = 80, style: u32 = 0, handler: u64 = 0, more: i32 = 0, more_window: i32 = 0, module: u64 = 0, icon: u64 = 0, cursor: u64 = 0, back: u64 = 0, menu: u64 = 0, name: u64 = 0, small_icon: u64 = 0 }
+
+/// A picture of 32 bits per pixel. A negative height starts at the top.
+@derive(Copy)
+@repr(C)
+struct WinPicture { size: u32 = 40, w: i32 = 0, h: i32 = 0, planes: u16 = 1, bits: u16 = 32, packing: u32 = 0, bytes: u32 = 0, per_x: i32 = 0, per_y: i32 = 0, used: u32 = 0, important: u32 = 0 }
+
+/// A border being dragged.
+@derive(Copy)
+struct WinDrag { side: u64, from: WinPoint, start: WinRect }
+
+struct WinScreen {
+    window: u64
+    scale: f32
+    w: i64 = 0
+    h: i64 = 0
+    dpi: u32 = 96
+    cursor: Cursor = .Default
+    /// The main button is down inside the page.
+    held: bool = false
+    drag: Option<WinDrag> = .None
+    last_click: Click = Click {}
+    /// The first half of a character that comes in two messages.
+    half: u16 = 0
+    /// Pixels in the order that Windows wants.
+    px: Vec<u32> = []
+}
+
+/// A normal window that can change size.
+priv const STYLE: u32 = 0x00cf0000
+
+fn wide(s: str) -> Vec<u16> {
+    let out = std.utf16.utf8_to_utf16(s)
+    out.push(0)
+    out
+}
+
+/// Text up to the first zero. A half of a character by itself becomes "\u{fffd}".
+fn narrow(units: [u16]) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < units.len() && units[i] != 0 {
+        let u = units[i].to_u32()
+        i += 1
+        if u >= 0xd800 && u < 0xdc00 && i < units.len() && std.utf16.is_low_surrogate(units[i]) {
+            u = 0x10000 + ((u - 0xd800) << 10) + (units[i].to_u32() - 0xdc00)
+            i += 1
+        } else if u >= 0xd800 && u < 0xe000 { u = 0xfffd }
+        out.push(std.text.from_scalar(u))
+    }
+    out
+}
+
+/// The key of a Windows key code, for the ones that don't write.
+fn win_key(code: u64) -> Option<Key> {
+    match code {
+        8 => .Some(.Backspace), 9 => .Some(.Tab), 13 => .Some(.Enter), 27 => .Some(.Escape),
+        33 => .Some(.PageUp), 34 => .Some(.PageDown), 35 => .Some(.End), 36 => .Some(.Home),
+        37 => .Some(.Left), 38 => .Some(.Up), 39 => .Some(.Right), 40 => .Some(.Down), 46 => .Some(.Delete),
+        _ => if code >= 112 && code <= 135 { .Some(.Function((code - 111).to_u32())) } else { .None },
+    }
+}
+
+/// The window after dragging a border by (dx, dy). Sides are numbered as Windows does: 10 left,
+/// 11 right, 12 top, 13 and 14 its corners, 15 bottom, 16 and 17 its corners.
+fn drag_side(side: u64, r: WinRect, dx: i32, dy: i32, least: (i32, i32)) -> WinRect {
+    let out = r
+    if side == 10 || side == 13 || side == 16 { out.x0 = std.num.min(r.x0 + dx, r.x1 - least.0) }
+    if side == 11 || side == 14 || side == 17 { out.x1 = std.num.max(r.x1 + dx, r.x0 + least.0) }
+    if side >= 12 && side <= 14 { out.y0 = std.num.min(r.y0 + dy, r.y1 - least.1) }
+    if side >= 15 && side <= 17 { out.y1 = std.num.max(r.y1 + dy, r.y0 + least.1) }
+    out
+}
+
+/// The two signed halves of a message's number.
+fn halves(v: i64) -> (i64, i64) {
+    let (low, high) = (v & 0xffff, (v >> 16) & 0xffff)
+    (if low > 0x7fff { low - 0x10000 } else { low }, if high > 0x7fff { high - 0x10000 } else { high })
+}
+
+/// Lets a program started from a console write its errors there. False if nobody would see them.
+fn win_console() -> bool needs { Desktop } {
+    let error: u32 = 0xfffffff4
+    let there = Desktop.std_handle(error)
+    if there != 0 && there != 0xffffffffffffffff { return true }
+    Desktop.attach_console(0xffffffff) != 0
+}
+
+/// Shows a mistake in a window of its own.
+fn win_alert(text: str) needs { Desktop } { let _ = Desktop.message_box(0, wide(text).view_of(), wide("Redraw UI").view_of(), 0x10) }
+
+fn WinScreen.open(title: str, w: i64, h: i64) -> Result<WinScreen, str> needs { Desktop } {
+    // Sharp on every monitor, instead of a stretched picture.
+    let _ = Desktop.aware(-4)
+    let dpi = std.num.max(Desktop.system_dpi(), 96u32)
+    let module = Desktop.module(0)
+    let icon = Desktop.icon(module, 1)
+    if icon == 0 { icon = Desktop.icon(0, 32512) }
+    let name = wide("RedrawUI")
+    let kept = Desktop.alloc(0, name.len() * 2)
+    Desktop.put(kept, name.view_of(), name.len() * 2)
+    let handler = Desktop.address(Desktop.library(wide("user32.dll").view_of()), c"DefWindowProcW")
+    let class = Desktop.register(WinClass { handler, module, icon, name: kept })
+    let _ = Desktop.free(kept)
+    if class == 0 { return .Err("Windows didn't accept the window.") }
+    let scale = dpi.to_f32() / 96.0
+    let r = WinRect { x1: whole(w.to_f32() * scale).to_i32(), y1: whole(h.to_f32() * scale).to_i32() }
+    let _ = Desktop.frame(mut r, STYLE, 0, 0, dpi)
+    // In the middle of the screen, and never bigger than it.
+    let room = WinRect {}
+    let _ = Desktop.setting(48, 0, mut room, 0)
+    let (sw, sh) = (room.x1 - room.x0, room.y1 - room.y0)
+    let (ow, oh) = (r.x1 - r.x0, r.y1 - r.y0)
+    if sw > 0 && sh > 0 { ow = std.num.min(ow, sw); oh = std.num.min(oh, sh) }
+    let x = room.x0 + std.num.max((sw - ow) / 2, 0i32)
+    let y = room.y0 + std.num.max((sh - oh) / 2, 0i32)
+    let window = Desktop.create(0, class.to_u64(), wide(title).view_of(), STYLE, x, y, ow, oh, 0, 0, module, 0)
+    if window == 0 { return .Err("Windows didn't open the window.") }
+    .Ok(WinScreen { window, scale, dpi })
+}
+
+fn WinScreen.close(mut s: WinScreen) needs { Desktop } { if Desktop.exists(s.window) != 0 { let _ = Desktop.destroy(s.window) } }
+
+/// Makes the window visible. What was drawn before is lost, so the page has to be shown right after.
+fn WinScreen.appear(mut s: WinScreen) needs { Desktop } { let _ = Desktop.show(s.window, 1) }
+
+fn WinScreen.set_title(mut s: WinScreen, title: str) needs { Desktop } { let _ = Desktop.title(s.window, wide(title).view_of()) }
+
+fn WinScreen.show(mut s: WinScreen, c: Canvas, area: Area) needs { Desktop } {
+    let a = area.meet(c.all())
+    if a.is_empty() { return }
+    let (w, h) = (a.x1 - a.x0, a.y1 - a.y0)
+    s.px.clear()
+    for y in a.y0..a.y1 {
+        let from = (y * c.size.w + a.x0).to_u64()
+        // Red and blue go the other way around.
+        for p in c.px.view_of()[from..from + w.to_u64()] { s.px.push((p & 0xff00ff00) | ((p & 255) << 16) | ((p >> 16) & 255)) }
+    }
+    let paper = Desktop.paper(s.window)
+    if paper == 0 { return }
+    let info = WinPicture { w: w.to_i32(), h: (0 - h).to_i32() }
+    let _ = Desktop.draw(paper, a.x0.to_i32(), a.y0.to_i32(), w.to_u32(), h.to_u32(), 0, 0, 0, h.to_u32(), s.px.view_of(), info, 0)
+    let _ = Desktop.drop_paper(s.window, paper)
+}
+
+fn WinScreen.set_cursor(mut s: WinScreen, cursor: Cursor) needs { Desktop } {
+    if s.cursor == cursor { return }
+    s.cursor = cursor
+    s.use_cursor()
+}
+
+priv fn WinScreen.use_cursor(mut s: WinScreen) needs { Desktop } {
+    let id: u64 = match s.cursor { .Default => 32512, .Pointer => 32649, .Text => 32513, .Move => 32646, .ResizeX => 32644, .ResizeY => 32645, .Wait => 32514, .Blocked => 32648 }
+    let _ = Desktop.set_cursor(Desktop.cursor(0, id))
+}
+
+fn WinScreen.copy_text(mut s: WinScreen, text: str) needs { Desktop } {
+    let units = wide(text.replace("\r\n", "\n").replace("\n", "\r\n"))
+    if !s.open_clip() { return }
+    let _ = Desktop.empty_clip()
+    let memory = Desktop.alloc(2, units.len() * 2)
+    let at = if memory != 0 { Desktop.lock(memory) } else { 0 }
+    if at != 0 {
+        Desktop.put(at, units.view_of(), units.len() * 2)
+        let _ = Desktop.unlock(memory)
+        // From here on it belongs to the clipboard.
+        if Desktop.write_clip(13, memory) == 0 { let _ = Desktop.free(memory) }
+    }
+    let _ = Desktop.close_clip()
+}
+
+/// Another program may be using the clipboard for a moment.
+priv fn WinScreen.open_clip(s: WinScreen) -> bool needs { Desktop } {
+    // The window is gone already when the program copies something while it closes.
+    let owner = if Desktop.exists(s.window) != 0 { s.window } else { 0 }
+    for _i: u8 in 0..10 {
+        if Desktop.open_clip(owner) != 0 { return true }
+        let _ = Desktop.sleep(0, 0, 5, 0, 0)
+    }
+    false
+}
+
+fn WinScreen.ask_paste(mut s: WinScreen, mut out: Vec<Happening>) needs { Desktop } {
+    if !s.open_clip() { return }
+    let memory = Desktop.read_clip(13)
+    let at = if memory != 0 { Desktop.lock(memory) } else { 0 }
+    if at != 0 {
+        let count = Desktop.size_of(memory) / 2 + 1
+        let units: Vec<u16> = std.Vec.filled(count, 0u16)
+        let _ = Desktop.take(mut units, at, std.num.min(count, 0x7fffffffu64).to_i32())
+        let _ = Desktop.unlock(memory)
+        out.push(.Paste(narrow(units.view_of()).replace("\r\n", "\n")))
+    }
+    let _ = Desktop.close_clip()
+}
+
+/// Waits for something to happen, up to some milliseconds, and tells it.
+fn WinScreen.wait(mut s: WinScreen, ms: Option<u64>) -> Vec<Happening> needs { Desktop } {
+    let out: Vec<Happening> = []
+    s.drain(mut out)
+    if out.len() == 0 && ms != .Some(0) {
+        let _ = Desktop.sleep(0, 0, std.num.min(ms ?? 0xffffffff, 0xffffffffu64).to_u32(), 0x1cff, 4)
+        s.drain(mut out)
+    }
+    out
+}
+
+priv fn WinScreen.drain(mut s: WinScreen, mut out: Vec<Happening>) needs { Desktop } {
+    let m = WinMessage {}
+    // A flood of messages can't keep the page from being drawn.
+    for _i: u32 in 0..500 {
+        if Desktop.next(mut m, 0, 0, 0, 1) == 0 { break }
+        s.handle(m, mut out)
+    }
+    if Desktop.exists(s.window) == 0 { out.push(.Close); return }
+    // Windows tells these two only to the function of the window, so they are looked up.
+    let dpi = Desktop.dpi(s.window)
+    if dpi != 0 && dpi != s.dpi {
+        let r = WinRect {}
+        let _ = Desktop.outside(s.window, mut r)
+        let (w, h) = ((r.x1 - r.x0) * dpi.to_i32() / s.dpi.to_i32(), (r.y1 - r.y0) * dpi.to_i32() / s.dpi.to_i32())
+        s.dpi = dpi
+        s.scale = dpi.to_f32() / 96.0
+        out.push(.Scale { scale: s.scale })
+        let _ = Desktop.place(s.window, 0, r.x0, r.y0, w, h, 0x14)
+    }
+    let r = WinRect {}
+    if Desktop.is_minimized(s.window) != 0 || Desktop.inside(s.window, mut r) == 0 { return }
+    let (w, h) = (r.x1.to_i64(), r.y1.to_i64())
+    if (w != s.w || h != s.h) && w > 0 && h > 0 { s.w = w; s.h = h; out.push(.Resize { w, h }) }
+}
+
+priv fn down(key: i32) -> bool needs { Desktop } { Desktop.key_state(key) < 0 }
+
+priv fn WinScreen.handle(mut s: WinScreen, m: WinMessage, mut out: Vec<Happening>) needs { Desktop } {
+    let (x, y) = halves(m.b)
+    match m.kind {
+        // Close, sent by other programs, and the end of the program.
+        0x10 | 0x12 => { out.push(.Close); return }
+        0x0f => { let _ = Desktop.default(m); out.push(.Expose); return }
+        0x200 => { s.moved(m, x, y, mut out); return }
+        0x201 => {
+            let clicks = s.last_click.next(m.time, Desktop.click_ms(), x, y)
+            s.held = true
+            let _ = Desktop.capture(s.window)
+            out.push(.Down { x, y, clicks, shift: (m.a & 4) != 0 })
+            return
+        }
+        0x202 => {
+            if s.drag.is_some() { s.drag = .None } else if s.held { s.held = false; out.push(.Up { x, y }) }
+            let _ = Desktop.release()
+            return
+        }
+        0x20a | 0x20e => {
+            // These give the place on the screen.
+            let p = WinPoint { x: x.to_i32(), y: y.to_i32() }
+            let _ = Desktop.to_inside(s.window, mut p)
+            let notches = halves(m.a.to_i64()).1.to_f32() / 120.0
+            let sideways = m.kind == 0x20e || (m.a & 4) != 0
+            out.push(.Wheel { x: p.x.to_i64(), y: p.y.to_i64(), dx: if m.kind == 0x20e { notches } else if sideways { 0.0 - notches } else { 0.0 }, dy: if sideways { 0.0 } else { 0.0 - notches } })
+            return
+        }
+        0x2a3 => { if !s.held { out.push(.Leave) }; return }
+        0xa1 => if m.a >= 10 && m.a <= 17 {
+            // Where the button went down. The pointer may already be further.
+            let from = WinPoint { x: x.to_i32(), y: y.to_i32() }
+            let start = WinRect {}
+            let _ = Desktop.outside(s.window, mut start)
+            s.drag = .Some(WinDrag { side: m.a, from, start })
+            let _ = Desktop.capture(s.window)
+            return
+        }
+        0x100 | 0x104 => if s.pressed(m, mut out) { return },
+        // Letting Alt go would open the menu of the window and stop the page.
+        0x105 => if m.a == 18 { return },
+        0x102 => { s.letter(m.a.to_u16(), mut out); return }
+        // An Alt with a letter that the program already got.
+        0x106 => if m.a != 32 { return },
+        _ => {}
+    }
+    let _ = Desktop.default(m)
+    // The system may have moved, hidden or shown the window in the meantime.
+    if m.kind == 0x112 || (m.kind >= 0xa1 && m.kind <= 0xa9) { out.push(.Expose) }
+}
+
+priv fn WinScreen.moved(mut s: WinScreen, m: WinMessage, x: i64, y: i64, mut out: Vec<Happening>) needs { Desktop } {
+    let pressed = (m.a & 1) != 0
+    if s.drag is .Some(d) {
+        if !pressed { s.drag = .None; let _ = Desktop.release(); return }
+        let now = WinPoint {}
+        let _ = Desktop.pointer(mut now)
+        let least = (whole(180.0 * s.scale).to_i32(), whole(80.0 * s.scale).to_i32())
+        let r = drag_side(d.side, d.start, now.x - d.from.x, now.y - d.from.y, least)
+        let _ = Desktop.place(s.window, 0, r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0, 0x14)
+        return
+    }
+    // The button went up where this window couldn't see it.
+    if s.held && !pressed { s.held = false; let _ = Desktop.release(); out.push(.Up { x, y }) }
+    let t = WinTrack { window: s.window }
+    let _ = Desktop.track(mut t)
+    s.use_cursor()
+    // Only the last of several moves matters.
+    if out.len() > 0 && out[out.len() - 1] is .Move { .. } { out.truncate(out.len() - 1) }
+    out.push(.Move { x, y })
+}
+
+/// A key goes down. False if Windows has to see it too.
+priv fn WinScreen.pressed(mut s: WinScreen, m: WinMessage, mut out: Vec<Happening>) -> bool needs { Desktop } {
+    // Alt Gr looks like Ctrl and Alt together, but it writes.
+    let writes = down(0xa5) && down(0x11)
+    let mods = Mods { ctrl: down(0x11) && !writes, shift: down(0x10), alt: down(0x12) && !writes }
+    // Alt with F4 closes the window and with the space bar opens its menu.
+    if mods.alt && (m.a == 115 || m.a == 32) { let _ = Desktop.letters(m); return false }
+    if m.a == 18 { return true }
+    if win_key(m.a) is .Some(key) { out.push(.Press { key, mods }); return true }
+    if mods.ctrl || mods.alt {
+        let c = Desktop.key_letter(m.a.to_u32(), 2) & 0xffff
+        if c > 32 { out.push(.Press { key: .Letter(c), mods }); return true }
+    }
+    let _ = Desktop.letters(m)
+    m.kind == 0x104
+}
+
+fn WinScreen.letter(mut s: WinScreen, unit: u16, mut out: Vec<Happening>) {
+    if std.utf16.is_high_surrogate(unit) { s.half = unit; return }
+    if unit < 32 || unit == 127 { return }
+    let units: [u16; 2] = [if std.utf16.is_low_surrogate(unit) { s.half } else { unit }, if std.utf16.is_low_surrogate(unit) { unit } else { 0 }]
+    s.half = 0
+    let text = narrow(units)
+    if text.len() > 0 { out.push(.Text(move text)) }
+}

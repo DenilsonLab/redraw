@@ -6,7 +6,7 @@ Desktop windows for [Blood](https://blood-lang.org), described with HTML and CSS
 
 ![A stock manager with a side bar, figures, a search box and a table](../docs/ui-inventory.png)
 
-It works on Linux today, on X11 and on Wayland desktops through XWayland. Windows comes next.
+It works on Linux, on X11 and on Wayland desktops through XWayland, and on Windows 10 (1703) or later. The same program runs on both without changes. The Windows version has been tested with Wine, not yet on a real Windows.
 
 ## A window with a button
 
@@ -26,7 +26,7 @@ fn on(mut a: App, move e: redraw_ui.Event, mut _c: redraw_ui.Ctl) {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } { redraw_ui.run(redraw_ui.Window { title: "Counter" }, PAGE, App {}, on) }
+    provide { std.sys.Host, redraw_ui.Desktop } { redraw_ui.run(redraw_ui.Window { title: "Counter" }, PAGE, App {}, on) }
 }
 ```
 
@@ -89,7 +89,7 @@ At 60 frames per second there are 16.7 ms for each. Only the areas that change a
 
 ## How it is made
 
-Each file does one thing, and only the last two know about windows:
+Each file does one thing, and only the last ones know about windows:
 
 | File | What it does |
 |---|---|
@@ -102,15 +102,20 @@ Each file does one thing, and only the last two know about windows:
 | `page.blood`, `edit.blood` | Pointer, keyboard, focus and text fields |
 | `testing.blood` | `Tester` and pictures of a page |
 | `app.blood` | The loop of the program |
+| `window.blood` | What a window tells the page, the same for every system |
 | `x11.blood`, `keys.blood` | The window on Linux |
+| `win.blood` | The window on Windows |
 
-A new system only needs a file like `x11.blood`.
+A new system only needs a file like `win.blood`.
 
-Blood has an official `ui` package that draws with the GPU and needs `wgpu-native`. Redraw UI needs only the processor and what a Linux desktop already has.
+On Linux the program speaks with the display through a socket and calls no foreign function. On Windows the only way to a window is to call the system, so `win.blood` calls `user32`, `gdi32` and `kernel32`, which every Windows has. That is why programs write `allow_ffi: true` and provide `redraw_ui.Desktop`. There is no C code.
+
+Blood has an official `ui` package that draws with the GPU and needs `wgpu-native`. Redraw UI needs only the processor and what a Linux desktop or Windows already has.
 
 ## Limitations
 
-- Linux only, for now. There is no Windows or macOS window yet.
+- No macOS window yet.
+- On Windows, the page and its `tick` events stop while someone drags the window by its title. They go on when changing its size. When Windows itself shuts down, the program may end without its `closing` event.
 - One window for each program. Dialogs are inside it. There is no file picker or system menu.
 - No JavaScript. This isn't a browser and it can't open web sites.
 - No animations, gradients, `transform` or `calc()`. The guide has the list of what CSS works.

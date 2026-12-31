@@ -25,7 +25,7 @@ No necesitas Blood: [`js/`](js/README.es.md) tiene un paquete para navegadores y
 
 ## Ventanas de escritorio
 
-[**Redraw UI**](ui/README.es.md) hace programas de escritorio en Blood con HTML y CSS: ventanas, botones, formularios, tablas y diálogos, dibujados con esta librería y sin ninguna otra. De momento, en Linux.
+[**Redraw UI**](ui/README.es.md) hace programas de escritorio en Blood con HTML y CSS: ventanas, botones, formularios, tablas y diálogos, dibujados con esta librería y sin ninguna otra. Para Linux y Windows.
 
 ![Un programa de inventario hecho con Redraw UI](docs/ui-inventory.png)
 
