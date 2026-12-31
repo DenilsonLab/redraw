@@ -333,6 +333,13 @@ fn Doc.shown_at(d: Doc, n: u32, at: u64) -> u64 {
     count_chars(d.dom.node(n).value[0..at].clone()) * 3
 }
 
+/// Where the text of a one-line field starts, by its `text-align`.
+fn Doc.text_start(d: Doc, k: Look, text: str, w: f32) -> f32 {
+    if k.align == .Start { return 0.0 }
+    let free = std.num.max(w - d.fonts.text_width(d.face(k), text, k.size, k.letter) - 1.0, 0.0f32)
+    if k.align == .End { free } else { free / 2.0 }
+}
+
 /// The lines of a text area `w` wide, as ranges of its text.
 fn Doc.area_lines(d: Doc, k: Look, text: str, w: f32) -> Vec<(u64, u64)> {
     let out: Vec<(u64, u64)> = []
@@ -378,10 +385,10 @@ fn Painter.typed(mut p: Painter, doc: Doc, eye: Eye, n: u32, k: Look, at: Layer,
     let area = node.el == .Area
     // A little more room than the content box, so the caret and accents fit.
     let clip = at.clip.meet(Area.snap(at.x - 2.0, at.y - 2.0, w + 4.0, h + 4.0))
-    let x = at.x - if mine && !area { eye.typing.slide } else { 0.0 }
+    let hold = if text.len() == 0 { doc.dom.attr(n, "placeholder") ?? "" } else { "" }
+    let x = at.x + if area { 0.0 } else { doc.text_start(k, if text.len() == 0 { hold } else { text }, w) - if mine { eye.typing.slide } else { 0.0 } }
     let top = if area { at.y - eye.scroll[n.to_u64()].1 } else { at.y + (h - line) / 2.0 }
     if text.len() == 0 {
-        let hold = doc.dom.attr(n, "placeholder") ?? ""
         p.list.text(clip, x, top + up, w, hold, Pen { color: (pen.color & 0xffffff) | ((pen.color >> 24) / 2 << 24), ..pen })
     }
     let lines: Vec<(u64, u64)> = if area { doc.area_lines(k, text, w) } else { [(0u64, text.len())] }

@@ -40,9 +40,13 @@ Copia las carpetas `redraw/` y `ui/` en tu proyecto, ponlas en `workspace.blood`
 
 **[GUIDE.md](GUIDE.md)** es toda la API en una página (en inglés): plantilla, eventos, elementos, CSS, pruebas y errores frecuentes.
 
+**[COMPONENTS.md](COMPONENTS.md)** tiene piezas listas para copiar (en inglés): pestañas, menú, avisos, interruptor, gráfico, plegables, calendario y más.
+
+![Menú, interruptores, un campo con un error, un gráfico, plegables y un calendario](../docs/ui-components.png)
+
 ### Con un asistente de IA
 
-Dale `GUIDE.md`. Es corta, cabe en cualquier contexto y está escrita para eso. Esto le ayuda a trabajar sin pantalla:
+Dale `GUIDE.md`, y `COMPONENTS.md` si necesita pestañas, menús o un calendario. Están escritas para eso y caben en cualquier contexto. Un asistente que abra este repositorio las encuentra por [`AGENTS.md`](../AGENTS.md). Esto le ayuda a trabajar sin pantalla:
 
 - Los errores dicen la línea, la columna y qué escribir: `12:6: Unknown attribute "onclik" in <button>. Did you mean "onclick"?`
 - `Tester` hace clic y escribe en las pruebas, sin abrir una ventana.
@@ -64,6 +68,7 @@ Dale `GUIDE.md`. Es corta, cabe en cualquier contexto y está escrita para eso. 
 | [`counter`](../demos/counter/main.blood) | El programa más pequeño |
 | [`todo`](../demos/todo/main.blood) | Una lista de tareas que se guarda en un archivo |
 | [`inventory`](../demos/inventory/main.blood) | Una tabla con buscador, un formulario con comprobaciones, ajustes y tema oscuro |
+| [`gallery`](../demos/gallery/main.blood) | Todos los controles y componentes, en claro y oscuro |
 | [`speed`](../demos/speed/main.blood) | Las medidas de abajo |
 
 ```bash

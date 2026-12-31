@@ -237,6 +237,12 @@ fn Layout.wants(mut l: Layout, doc: Doc, n: u32) -> (f32, f32) {
     if known.max >= 0.0 { return (known.min, known.max) }
     let k = doc.look(n)
     let out = l.contents_want(doc, n, k)
+    if doc.dom.node(n).el == .Text {
+        // Its look is that of its parent, whose size isn't its own.
+        l.boxes[n.to_u64()].min = out.0
+        l.boxes[n.to_u64()].max = std.f32.ceil(out.1 - 0.01)
+        return (out.0, std.f32.ceil(out.1 - 0.01))
+    }
     let e = edges(k, 0.0)
     if k.width.unit == .Px { out = (k.width.v, k.width.v) } else { out = (out.0 + e[1] + e[3], out.1 + e[1] + e[3]) }
     out = (limit(out.0, k.min_w, k.max_w, .None), std.f32.ceil(limit(out.1, k.min_w, k.max_w, .None) - 0.01))
@@ -327,7 +333,7 @@ fn Doc.shrinks(d: Doc, n: u32) -> bool {
 
 /// The height of a box of width `w`. `whole` is what a percentage refers to, if known.
 fn Layout.height(mut l: Layout, doc: Doc, n: u32, w: f32, whole: Option<f32>) -> f32 {
-    let k = doc.look(n)
+    let k = doc.item_look(n)
     let own: Option<f32> = if k.height.unit == .Px { .Some(k.height.v) } else if k.height.unit == .Pct && whole is .Some(all) { k.height.of(all) } else { .None }
     limit(own ?? l.natural(doc, n, w).0, k.min_h, k.max_h, whole)
 }
@@ -1167,15 +1173,31 @@ fn Doc.cells(d: Doc, row: u32) -> Vec<(u32, u64, u64)> {
     out
 }
 
-/// The least and most width of each column.
-fn Layout.columns(mut l: Layout, doc: Doc, n: u32) -> Vec<(f32, f32)> {
-    let out: Vec<(f32, f32)> = []
+/// A column: its least and most width, whether a cell sets its width, and which part of the table it asks for.
+@derive(Copy)
+struct Column { low: f32 = 0.0, high: f32 = 0.0, set: bool = false, part: f32 = 0.0 }
+
+/// The columns of a table.
+fn Layout.columns(mut l: Layout, doc: Doc, n: u32) -> Vec<Column> {
+    let out: Vec<Column> = []
     for r in doc.rows(n) {
         for cell in doc.cells(r.0) {
-            while out.len() < cell.1 + cell.2 { out.push((0.0, 0.0)) }
+            while out.len() < cell.1 + cell.2 { out.push(Column {}) }
             if cell.2 != 1 { continue }
-            let want = l.wants(doc, cell.0)
-            out[cell.1] = (std.num.max(out[cell.1].0, want.0), std.num.max(out[cell.1].1, want.1))
+            let k = doc.look(cell.0)
+            let (low, high) = l.wants(doc, cell.0)
+            let one = out[cell.1]
+            if k.width.unit == .Px {
+                // A column is never narrower than its longest word.
+                let e = edges(k, 0.0)
+                low = std.num.max(low, l.contents_want(doc, cell.0, k).0 + e[1] + e[3])
+                high = std.num.max(high, low)
+                one.set = true
+            }
+            if k.width.unit == .Pct { one.set = true; one.part = std.num.max(one.part, k.width.v / 100.0) }
+            one.low = std.num.max(one.low, low)
+            one.high = std.num.max(one.high, high)
+            out[cell.1] = one
         }
     }
     out
@@ -1184,7 +1206,7 @@ fn Layout.columns(mut l: Layout, doc: Doc, n: u32) -> Vec<(f32, f32)> {
 fn Layout.table_wants(mut l: Layout, doc: Doc, n: u32) -> (f32, f32) {
     let low: f32 = 0.0
     let high: f32 = 0.0
-    for c in l.columns(doc, n) { low += c.0; high += c.1 }
+    for c in l.columns(doc, n) { low += c.low; high += c.high }
     (low, high)
 }
 
@@ -1192,12 +1214,22 @@ fn Layout.table(mut l: Layout, doc: Doc, n: u32, x0: f32, y0: f32, w: f32, commi
     let cols = l.columns(doc, n)
     let low: f32 = 0.0
     let high: f32 = 0.0
-    for c in cols { low += c.0; high += c.1 }
-    // Between the least and the most, every column gives in alike. Extra room goes by width.
+    let open: f32 = 0.0
+    for i in 0..cols.len() {
+        let c = cols[i]
+        if c.part > 0.0 { c.high = std.num.max(c.low, w * c.part); cols[i] = c }
+        low += c.low
+        high += c.high
+        if !c.set { open += c.high }
+    }
+    // Between the least and the most, every column gives in alike. Extra room goes by width, to
+    // the columns that don't set theirs.
     let xs: Vec<f32> = [0.0]
     for i in 0..cols.len() {
         let c = cols[i]
-        let size = if w >= high { if high > 0.0 { c.1 * w / high } else { 0.0 } } else if w <= low || high <= low { c.0 } else { c.0 + (c.1 - c.0) * (w - low) / (high - low) }
+        let size = if w >= high {
+            if open > 0.0 { if c.set { c.high } else { c.high + c.high * (w - high) / open } } else if high > 0.0 { c.high * w / high } else { 0.0 }
+        } else if w <= low || high <= low { c.low } else { c.low + (c.high - c.low) * (w - low) / (high - low) }
         xs.push(xs[i] + size)
     }
     let y: f32 = 0.0

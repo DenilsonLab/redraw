@@ -264,3 +264,50 @@ test "repeated keys are a mistake, but the page still works" {
     t.type_in("input:nth-child(2)", "b", on)
     assert t.state.items[0].text == "" && t.state.items[1].text == "b"
 }
+
+priv fn on_noting(mut s: Demo, move e: Event, mut c: Ctl) { s.log = "${e.value} ${s.log.len()}" }
+
+test "a number field keeps what is typed when the program changes something else" {
+    let t = Tester.new("<input id=n type=number bind=n><b>{log}</b>", Demo {})
+    t.type_in("#n", "", on_noting)
+    assert t.value("#n") == ""
+    t.type_in("#n", "3", on_noting)
+    assert t.value("#n") == "3" && t.state.n == 3.0
+    t.type_in("#n", "2.50", on_noting)
+    assert t.value("#n") == "2.50" && t.state.n == 2.5
+    let w = Tester.new("<input id=n type=number bind=level><b>{log}</b>", Demo {})
+    w.type_in("#n", "2.5", on_noting)
+    assert w.value("#n") == "2.5"
+}
+
+test "choosing an option by its text, its value or its first letter" {
+    let page = "<select id=s bind=size onchange=chose><option value=s>Small</option><option value=m>Medium</option><option value=l>Large</option></select>"
+    let t = Tester.new(page, Demo {})
+    assert t.problems() == ""
+    t.choose("#s", "Large", on)
+    assert t.state.size == "l" && t.state.log == "chose::l;"
+    t.choose("#s", "s", on)
+    assert t.state.size == "s"
+    t.click("#s", on)
+    t.page.text("l")
+    t.press("enter", on)
+    assert t.state.size == "l"
+}
+
+test "text-align works in fields, and a click still finds its place" {
+    let t = Tester.new("<style>input { text-align: right; width: 200px; padding: 0; border: none }</style><input id=n bind=name>", Demo { name: "abcd" })
+    t.page.settle()
+    let n = t.page.find("#n")
+    let a = t.page.area_of(n)
+    let w = t.page.doc.fonts.text_width(0, "abcd", t.page.doc.look(n).size, 0.0).to_i64()
+    assert t.page.place_in_text(n, a.x0 + 5, a.y0 + 5) == 0
+    assert t.page.place_in_text(n, a.x1 - w / 2 - 1, a.y0 + 5) == 2
+}
+
+test "the page may write its body, and turn it dark" {
+    let t = Tester.new("<body class:dark='dark'><h1>Hi</h1></body>", Demo { dark: true })
+    assert t.problems() == "" && t.count("body.dark") == 1 && t.count("body") == 1
+    // Its background covers the whole window.
+    let _ = t.page.frame()
+    assert t.page.canvas.px[t.page.canvas.px.len() - 1] == redraw.rgb(0x15, 0x18, 0x1e)
+}

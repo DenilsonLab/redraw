@@ -46,7 +46,7 @@ td, th { display: table-cell; padding: 7px 10px; border-bottom: 1px solid var(--
 th { color: var(--muted); font-size: 13px; }
 label { display: inline-block; }
 
-button, input, select, textarea { display: inline-block; font: inherit; color: var(--text); border: 1px solid var(--line); border-radius: var(--radius); background: var(--field); padding: 6px 10px; }
+button, input, select, textarea { display: inline-block; text-align: left; font: inherit; color: var(--text); border: 1px solid var(--line); border-radius: var(--radius); background: var(--field); padding: 6px 10px; }
 input, textarea { cursor: text; }
 button { background: var(--surface); text-align: center; white-space: nowrap; padding: 6px 14px; cursor: pointer; }
 button:hover, select:hover { background: var(--hover); }

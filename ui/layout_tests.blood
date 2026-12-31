@@ -123,3 +123,19 @@ test "a tiny window and deep nesting are fine" {
     let b = Bench.new(".f { display: flex; padding: 1px } .c { display: flex; flex-direction: column; flex: 1 }", html, 1.0, 1.0)
     assert b.l.runs.len() > 0
 }
+
+test "a text in a flex box doesn't take the size of the box" {
+    let b = Bench.new("#a { display: flex; align-items: center; height: 60px; width: 200px }", "<div id=a>word<div id=b>x</div></div>", 300.0, 300.0)
+    assert b.at("b") == "24 23 6 14"
+    assert b.l.runs[0].y > 23.0 && b.l.runs[0].y < 37.0
+}
+
+test "a column keeps its width, but never cuts a word" {
+    let page = "<table><tr><td id=a>aaa</td><td id=b>word</td></tr></table>"
+    let wide = Bench.new("table { width: 100% } #b { width: 50px }", page, 240.0, 300.0)
+    assert wide.at("a") == "0 0 190 14" && wide.at("b") == "190 0 50 14"
+    let tight = Bench.new("table { width: 100% } #b { width: 10px }", page, 240.0, 300.0)
+    assert tight.at("b") == "216 0 24 14"
+    let part = Bench.new("table { width: 100% } #b { width: 25% }", page, 240.0, 300.0)
+    assert part.at("b") == "180 0 60 14"
+}

@@ -127,7 +127,7 @@ fn Page.place_in_text(p: Page, n: u32, x: i64, y: i64) -> u64 {
     if p.doc.dom.node(n).el == .Area {
         let from_top = y.to_f32() - area.y0.to_f32() - e[0] + p.scroll_of(n).1
         row = std.num.min(std.num.max(from_top / std.num.max(p.doc.line(k).0, 1.0f32), 0.0f32).to_u64(), lines.len() - 1)
-    } else { px += p.typing.slide }
+    } else { px += p.typing.slide - p.doc.text_start(k, shown, p.field_width(n)) }
     p.place_in_line(n, shown, lines[row], px)
 }
 
@@ -226,9 +226,8 @@ fn Page.replace_text(mut p: Page, n: u32, from: u64, to: u64, new: str, letter: 
     out.push(old[to..old.len()])
     p.typing.anchor = caret
     p.typing.caret = caret
-    p.doc.dom.hold(n, out)
-    p.follow_caret()
     p.change(n, out, false)
+    p.follow_caret()
 }
 
 /// Characters typed by the user.
@@ -239,6 +238,19 @@ fn Page.text(mut p: Page, text: str) {
     if n != NONE {
         let (from, to) = p.selection()
         p.replace_text(n, from, to, text, text != " ")
+        return
+    }
+    if p.popup is .Some(q) && text != " " {
+        // A letter goes to the next option that starts with it.
+        let want = std.text.ascii_lower_str(text)
+        for i in 1..q.options.len() + 1 {
+            let at = (q.hot + i) % q.options.len()
+            if !std.text.ascii_lower_str(q.options[at].1).starts_with(want) { continue }
+            let shown = ((q.area.y1 - q.area.y0) / q.row).to_u64()
+            p.popup = .Some(Popup { hot: at, first: if at < q.first { at } else if at >= q.first + shown { at + 1 - shown } else { q.first }, ..q.clone() })
+            p.touch(.List)
+            break
+        }
         return
     }
     let f = p.doc.dom.by_key(p.focus)

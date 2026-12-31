@@ -86,19 +86,38 @@ test "adding and removing" {
 4. The page has no arithmetic or functions. Work out what it shows in Blood and keep it in fields, usually in one `refresh` function at the end of `on`.
 5. `on` can use services, such as `needs { std.sys.Fs }`. While it runs the window doesn't answer, so keep it short.
 
+### Saving to a file
+
+Keep `on` free of files, so tests can call it, and wrap it for the window. This works with the program above, and `demos/todo` does the same:
+
+```blood
+fn load() -> App needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text("hello.json")
+    let saved: Option<App> = try std.json.decode<App>(text ?? "")
+    saved ?? App {}
+}
+
+fn on_and_save(mut a: App, move e: redraw_ui.Event, mut c: redraw_ui.Ctl) needs { std.sys.Fs } {
+    on(mut a, move e, mut c)
+    let _ = try std.sys.Fs.write("hello.json", std.bytes.of_str(std.json.encode(a)))
+}
+```
+
+In `main`: `redraw_ui.run(window, PAGE, load(), on_and_save)`.
+
 ## Blood API
 
 | | |
 |---|---|
 | `run(window, html, state, on) -> u8` | Opens the window and runs until it closes. Returns the exit code for `main` |
-| `Window { title, w, h, css, tick_ms }` | Sizes in CSS pixels. `css` is extra CSS. `tick_ms` sends "tick" every so often |
+| `Window { title, w, h, css, tick_ms }` | Sizes in CSS pixels. `css` is extra CSS. `tick_ms: 500` sends "tick" twice a second; 0, never |
 | `Event { name, arg, value }` | `name(arg)` from the attribute; `value` is what the control holds |
 | `e.int()` | `arg` as an `i64`, or 0 |
 | `c.quit()` | Closes the window |
 | `c.title("…")` | Changes the title |
-| `c.focus("id")` | Moves the focus |
+| `c.focus("id")` | Moves the focus to the element with that `id`, after the page is updated: it can be one that has just appeared |
 | `c.copy_text("…")` | Fills the clipboard |
-| `snapshot(html, state, window, scale)` | A PNG file of the page as `Vec<u8>` |
+| `snapshot(html, state, window, scale)` | A PNG file of the page as `Vec<u8>`. `scale` is an `f32`, such as `1.0`. The way to see a dialog, or any other state |
 
 Events that come on their own: `"input"` after a `bind` changes the state (`arg` is its path), `"tick"`, and `"closing"` when the window closes. End `match e.name` with `_ => {}`.
 
@@ -116,6 +135,12 @@ Events that come on their own: `"input"` after a `bind` changes the state (`arg`
 
 Conditions: `done`, `!done`, `n > 0`, `tab == 'home'`, `a == b`, joined with only `&&` or only `||`. No parentheses. Empty texts and lists, 0, `false` and null are false. Attributes that are on or off take a condition in braces: `disabled="{n == 0}"`. They are `checked selected disabled hidden open readonly autofocus`.
 
+A condition compares fields of the state: `if="false"` looks for a field called `false`.
+
+The page is a raw string, `r#"…"#`, so `"#` inside it ends it: leave `href="#"` out of links. `$` is a plain character there.
+
+A size that depends on the state goes in `style`: `<div style="width: {part.percent}%"></div>`. A list of plain texts works too: `<option each="c in categories">{c}</option>`, with `categories: Vec<str>`.
+
 Inside `each`, `bind` works on the item: `<input bind="x.text">`.
 
 ## Events
@@ -128,10 +153,10 @@ Inside `each`, `bind` works on the item: `<input bind="x.text">`.
 | `onsubmit` | On a `<form>`: its button, or Enter in a field |
 | `onclose` | On a `<dialog>`: Escape, or a click outside |
 
-- `onclick="name"` or `onclick="name({x.id})"`. One argument at most.
+- `onclick="name"` or `onclick="name({x.id})"`. One argument at most. A plain word is text: `onclick="tab(home)"` arrives with `e.arg == "home"`.
 - Only the innermost `onclick` runs. Events don't bubble.
 - `<button type="button">` in a form doesn't submit it.
-- `shortcut="ctrl+s"` activates the element with those keys. Also `alt`, `shift`, `f1` to `f12`, `delete`, `escape`.
+- `shortcut="ctrl+s"` clicks the element with those keys, or focuses it if it is a text field. It works while the element is in the page, and a dialog blocks those outside it. Also `alt`, `shift`, `f1` to `f12`, `delete`, `escape`.
 
 ## Elements
 
@@ -143,9 +168,9 @@ Inside `each`, `bind` works on the item: `<input bind="x.text">`.
 Notes:
 
 - `bind` on a check box needs a `bool`. On a number or range, a number. On radios and `<select>`, the field takes the `value` chosen.
-- A number field keeps what is being typed, such as `1.`; the state changes only when it is a number of the right type.
+- A number field keeps what is being typed, such as `1.`; the state changes only when it is a number of the right type. So an empty one keeps the last number: to know that it is empty, bind a text and turn it into a number in Blood.
 - `<label for="id">`, or a label around the control.
-- `<dialog if="asking" onclose="cancel">` is a modal window inside the page: it exists while the condition holds.
+- `<dialog if="asking" onclose="cancel">` is a modal window inside the page: it exists while the condition holds. The focus stays inside, and starts in its first control or in the one with `autofocus`.
 - `<progress value="{done}" max="100">`.
 - `<img src="logo.png" alt="Logo">` reads PNG files, relative to where the program runs.
 - `title="…"` is a tooltip. `tabindex="0"` lets any element take the focus.
@@ -191,11 +216,13 @@ Properties and their values. *Length* is a number with a unit; *color* is `#3b82
 | `cursor` | `default pointer text move ew-resize ns-resize wait not-allowed` |
 | `list-style` | `disc none`. Also numbers, which come with `ol` |
 
-Not supported: `calc()`, gradients, background images, `float`, `transform`, transitions and animations.
+Not supported: `position: sticky`, `calc()`, gradients, background images, `float`, `transform`, transitions and animations.
+
+Attributes: `id class style title hidden tabindex`, `for name value type placeholder maxlength readonly disabled checked selected autofocus min max step rows cols`, `src alt width height`, `colspan`, `open`, and those of Template and Events. `title` shows a tip.
 
 ### The default look
 
-Pages look good with no CSS. These classes exist: `button.primary`, `button.danger`, `button.plain`, and `.dark` on any element for the dark theme.
+Pages look good with no CSS. These classes exist: `button.primary`, `button.danger`, `button.plain`, and `.dark` on any element for the dark theme. For the whole window, with a `dark: bool` in the state, write the page inside `<body class:dark="dark">…</body>`. Without that, the `body` tag isn't needed.
 
 Change the colors for the whole page with variables, on `:root`:
 
@@ -251,6 +278,7 @@ A form in two columns:
 | `t.problems()` | The mistakes of the page, or `""`. Start every test with it |
 | `t.click("#save", on)` | Clicks. Fails if the element is hidden or covered |
 | `t.type_in("#name", "Ana", on)` | Replaces the text of a field |
+| `t.choose("#size", "Large", on)` | Chooses an option of a `<select>`, by its text or its value |
 | `t.press("ctrl+s", on)` | Presses keys: `enter tab escape space up f5`… |
 | `t.send("tick", on)` | Sends an event by name |
 | `t.text("h1")`, `t.value("#name")` | What an element shows, or what a control holds |

@@ -360,7 +360,7 @@ test "the page has no mistakes on either tab" {
     assert t.problems() == "" && t.is_visible("#components")
 }
 
-priv fn components() -> redraw_ui.Tester<App> needs { std.test.Asserts } {
+priv fn components() -> redraw_ui.Tester<App> {
     let a = sample()
     a.tab = "components"
     redraw_ui.Tester.new(PAGE, a)

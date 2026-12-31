@@ -52,6 +52,7 @@ pub fn Tester.click<S: std.Json + std.Storable>(mut t: Tester<S>, selector: str,
     t.page.reveal(n)
     t.page.settle()
     let a = t.page.area_of(n)
+    if !(t.page.doc.dom.node(n).tag != "option") { std.test.fail_msg("To choose an option, use t.choose(\"the select\", \"the text of the option\", on)") }
     if !(!a.is_empty()) { std.test.fail_msg("\"$selector\" is not visible") }
     let x = (a.x0 + a.x1) / 2
     let y = (a.y0 + a.y1) / 2
@@ -67,6 +68,7 @@ pub fn Tester.click<S: std.Json + std.Storable>(mut t: Tester<S>, selector: str,
 /// Replaces the text of a field, one character at a time.
 pub fn Tester.type_in<S: std.Json + std.Storable>(mut t: Tester<S>, selector: str, text: str, on: (mut S, move Event, mut Ctl) -> ()) needs { std.test.Asserts } {
     let n = t.page.must_find(selector)
+    if !(t.page.doc.dom.node(n).el != .Select) { std.test.fail_msg("\"$selector\" is a <select>: use t.choose") }
     if !(t.page.doc.dom.is_typed(n)) { std.test.fail_msg("\"$selector\" is not a text field") }
     t.page.set_focus(n, true)
     t.page.key(.Letter('a'), Mods { ctrl: true })
@@ -77,6 +79,22 @@ pub fn Tester.type_in<S: std.Json + std.Storable>(mut t: Tester<S>, selector: st
         pump(mut t.page, mut t.state, mut t.ctl, on)
     }
     t.page.settle()
+}
+
+/// Chooses the option of a `<select>` with this text or value.
+pub fn Tester.choose<S: std.Json + std.Storable>(mut t: Tester<S>, selector: str, option: str, on: (mut S, move Event, mut Ctl) -> ()) needs { std.test.Asserts } {
+    t.click(selector, on)
+    let found = false
+    if t.page.popup.clone() is .Some(q) {
+        for i in 0..q.options.len() {
+            if q.options[i].0 != option && q.options[i].1 != option { continue }
+            t.page.popup = .Some(Popup { hot: i, ..q.clone() })
+            found = true
+            break
+        }
+    }
+    if !found { std.test.fail_msg("\"$selector\" has no option \"$option\"") }
+    t.press("enter", on)
 }
 
 /// Presses a key such as "enter", "tab", "ctrl+s" or "shift+tab".

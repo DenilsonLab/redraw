@@ -40,9 +40,13 @@ Copy the folders `redraw/` and `ui/` into your project, list them in `workspace.
 
 **[GUIDE.md](GUIDE.md)** is the whole API in one page: template, events, elements, CSS, tests and common mistakes.
 
+**[COMPONENTS.md](COMPONENTS.md)** has pieces ready to copy: tabs, menu, notice, switch, chart, folds, calendar and more.
+
+![Menu, switches, a field with a mistake, a chart, folds and a calendar](../docs/ui-components.png)
+
 ### With an AI assistant
 
-Give it `GUIDE.md`. It is short enough to fit in any context, and it was written for that. These help it work without a screen:
+Give it `GUIDE.md`, and `COMPONENTS.md` if it needs tabs, menus or a calendar. Both were written for that, and are short enough for any context. An assistant that opens this repository finds them through [`AGENTS.md`](../AGENTS.md). These help it work without a screen:
 
 - Mistakes come with line, column and what to write instead: `12:6: Unknown attribute "onclik" in <button>. Did you mean "onclick"?`
 - `Tester` clicks and types in tests, with no window.
@@ -64,6 +68,7 @@ Give it `GUIDE.md`. It is short enough to fit in any context, and it was written
 | [`counter`](../demos/counter/main.blood) | The smallest program |
 | [`todo`](../demos/todo/main.blood) | A to-do list saved in a file |
 | [`inventory`](../demos/inventory/main.blood) | A table with search, a form with checks, settings and a dark theme |
+| [`gallery`](../demos/gallery/main.blood) | Every control and component, in light and dark |
 | [`speed`](../demos/speed/main.blood) | The measurements below |
 
 ```bash
