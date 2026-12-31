@@ -257,3 +257,10 @@ test "a change is drawn even if something asked where things are before the fram
     t.page.settle()
     assert t.redraw() > 0
 }
+
+test "repeated keys are a mistake, but the page still works" {
+    let t = Tester.new("<input each='i in items' key='i.id' bind='i.text'>", Demo { items: [Todo { id: 1, text: "", done: false }, Todo { id: 1, text: "long text", done: false }] })
+    assert t.problems() == "1:1: Two items of \"items\" have the key \"1\". Each needs its own.\n"
+    t.type_in("input:nth-child(2)", "b", on)
+    assert t.state.items[0].text == "" && t.state.items[1].text == "b"
+}

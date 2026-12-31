@@ -1,0 +1,63 @@
+/// Broken pages and random input must never stop a program.
+namespace redraw_ui
+
+priv const EVERYTHING: str = r#"<style>.a { display: grid; grid-template-columns: repeat(2, 1fr) 40px; gap: 4px } .b { position: absolute; right: 0; opacity: 0.5 } b { float: x } p { color: var(--x, red); padding: 1em 2% }</style>
+<h1 class:on="n > 2 || dark" title="tip">{name} {items.length}</h1><div class="a" style="overflow: auto; height: 80px"><p each="i, k in items" key="i.id">{k} {i.text}<input bind="i.text"><input type="checkbox" bind="i.done"></p></div>
+<form onsubmit="add"><input id="q" bind="draft" maxlength="9"><input type="number" bind="n"><textarea bind="name"></textarea><select bind="size"><option value="s">S</option><option value="m">M</option></select><input type="range" bind="level"><button shortcut="ctrl+k">Go</button></form>
+<table><tr><td colspan="2">x</td></tr><tr><td>1</td><td>2</td></tr></table><button class="b" onclick="ask">Ask</button><dialog if="asking" onclose="ask"><button onclick="ask">Ok</button></dialog><ul><li each="i in items" onclick="toggle({i.id})">{i.text}</li></ul><button onclick="remove(1)">Remove</button>"#
+
+priv fn next(mut seed: u32) -> u64 {
+    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223)
+    (seed >> 8).to_u64()
+}
+
+priv fn demo() -> Demo { Demo { name: "Ñandú 漢字", items: [Todo { id: 1, text: "a", done: true }, Todo { id: 2, text: "", done: false }] } }
+
+test "broken pages give mistakes, not crashes" {
+    let seed: u32 = 7
+    let bits: [str; 14] = ["<", ">", "{", "}", "\"", "'", "/", "</div>", "<p", "each=", "(", ";", "é", "<style>"]
+    for _round: u32 in 0..150 {
+        let page = EVERYTHING.clone()
+        for _cut: u8 in 0..3 {
+            let from = next(mut seed) % page.len()
+            let to = std.num.min(from + next(mut seed) % 30, page.len())
+            while !page.is_char_boundary(from) { from -= 1 }
+            while !page.is_char_boundary(to) { to += 1 }
+            page = "${page[0..from]}${bits[next(mut seed) % 14]}${page[to..page.len()]}"
+        }
+        let p = Page.new(page, "", std.json.encode(demo()), Fonts.pixel(), 200, 150, 1.0)
+        assert p.frame().len() > 0
+    }
+}
+
+test "random clicks, keys and sizes" {
+    let seed: u32 = 3
+    let t = Tester.sized(EVERYTHING, demo(), Window { w: 300, h: 260 })
+    let keys: [Key; 15] = [.Enter, .Escape, .Tab, .Backspace, .Delete, .Left, .Right, .Up, .Down, .Home, .End, .PageUp, .PageDown, .Letter('a'), .Letter('z')]
+    for round: u64 in 0..2500 {
+        let x = (next(mut seed) % 320).to_i64()
+        let y = (next(mut seed) % 280).to_i64()
+        let mods = Mods { ctrl: next(mut seed) % 4 == 0, shift: next(mut seed) % 4 == 0 }
+        match next(mut seed) % 9 {
+            0 => { t.page.pointer_down(x, y, next(mut seed) % 3 + 1, mods.shift); t.page.pointer_move(y, x); t.page.pointer_up(y, x) }
+            1 => { t.page.pointer_down(x, y, 1, false); t.page.pointer_up(x, y) }
+            2 => t.page.wheel(x, y, 5.0, y.to_f32() - 130.0),
+            3 | 4 | 5 => t.page.key(keys[next(mut seed) % 15], mods),
+            6 => t.page.text(["1", "ñ", ".", "漢", " ", "-"][next(mut seed) % 6]),
+            7 => t.page.paste("x\n\"{y}\" é"),
+            _ => { let _ = t.page.tick(300) }
+        }
+        if round % 200 == 0 { t.page.resize(1 + x, 1 + y) }
+        pump(mut t.page, mut t.state, mut t.ctl, on)
+        if t.state.items.len() < 2 { t.state.items.push(Todo { id: t.state.next, text: "new", done: false }); t.state.next += 1 }
+        if t.state.log.len() > 1000 { t.state.log = "" }
+        let _ = t.page.frame()
+        if round % 50 == 0 {
+            // What is on the canvas is the same as drawing everything again.
+            let kept = t.page.canvas.px.clone()
+            t.page.whole_frame = true
+            let _ = t.page.frame()
+            assert kept == t.page.canvas.px
+        }
+    }
+}

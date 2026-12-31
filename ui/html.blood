@@ -300,7 +300,8 @@ fn Reader.attribute(mut r: Reader, mut e: Tag, name: str, value: str, has_value:
     }
     if name == "key" { e.key = unhole(value); return }
     if !listed(ATTRS, name) && !name.starts_with("aria-") && !name.starts_with("data-") && name != "role" {
-        let help = if name.starts_with("on") { " The events are onclick, oninput, onchange and onsubmit." } else { hint(ATTRS, name) }
+        let help = hint(ATTRS, name)
+        if help.len() == 0 && name.starts_with("on") { help = " The events are onclick, oninput, onchange, onsubmit and onclose." }
         r.problem(start, "Unknown attribute \"$name\" in <${e.tag}>.$help")
         return
     }

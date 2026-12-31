@@ -23,6 +23,12 @@ You can also download the repository and open `web/storm.html` or `web/index.htm
 
 You don't need Blood: [`js/`](js/README.md) has a package for browsers and Node, with sprite sheets, transparency and TypeScript types. Two more games show it: [Crystal Cave](https://denilsonlab.github.io/redraw/js/examples/cave.html) and [Fireflies](https://denilsonlab.github.io/redraw/js/examples/fireflies.html).
 
+## Desktop windows
+
+[**Redraw UI**](ui/README.md) makes desktop programs in Blood with HTML and CSS: windows, buttons, forms, tables and dialogs, drawn with this library and with no others. Linux for now.
+
+![A stock manager made with Redraw UI](docs/ui-inventory.png)
+
 ## Use it from Blood
 
 A canvas is a `[u32]` slice with one number per pixel, plus a `Size`. You own the memory; Redraw only writes to it and allocates nothing.
@@ -162,6 +168,7 @@ This runs the tests and rebuilds both pages in `web/` and the WebAssembly in `js
 | `bridge/` | The functions that the JavaScript package calls |
 | `js/` | The JavaScript package, with its examples and tests |
 | `web/` | Page templates and the built pages |
+| `ui/`, `demos/` | Redraw UI and its example programs |
 
 New to Blood? Start with [LEARNING.md](LEARNING.md).
 

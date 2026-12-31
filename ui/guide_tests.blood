@@ -1,0 +1,71 @@
+/// The HTML of the guide must be valid, since programs are written from it.
+namespace redraw_ui
+
+test "the pages in GUIDE.md have no mistakes" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("ui/GUIDE.md")?
+        let pieces = text.split("```html\n")
+        assert pieces.len() == 4
+        for i in 1..pieces.len() {
+            let html = pieces[i].split("```")[0].clone()
+            let p = Page.new(html, "", "{}", Fonts.pixel(), 600, 400, 1.0)
+            assert (if p.problems.len() == 0 { "" } else { p.problems[0].text() }) == ""
+        }
+    }
+}
+
+test "Enter doesn't submit a form whose button is disabled" {
+    let t = Tester.new("<form onsubmit=go><input id=a bind=name><button disabled=\"{name == ''}\">x</button></form>", Demo {})
+    t.click("#a", on)
+    t.press("enter", on)
+    assert t.state.log == ""
+    t.type_in("#a", "b", on)
+    t.press("enter", on)
+    assert t.state.log == "go::b;" || t.state.log == "go::;"
+}
+
+test "bind works on the items of a list, also deep inside" {
+    let t = Tester.new("<div each='i in items' key='i.id'><input class=t bind='i.text'><input class=c type=checkbox bind='i.done'></div>", Demo { items: [Todo { id: 1, text: "a", done: false }, Todo { id: 2, text: "b", done: false }] })
+    assert t.problems() == ""
+    t.type_in("div:nth-child(2) .t", "\"{ñ}\"\\", on)
+    t.click("div:nth-child(2) .c", on)
+    assert t.state.items[1].text == "\"{ñ}\"\\" && t.state.items[1].done && t.state.items[0].text == "a"
+}
+
+test "the messages of the guide are the real ones" {
+    let t = Tester.new("<button onclik=a>x</button><style>p { colr: red } * { color: red !important } [title] { width: calc(1px + 2px) }</style>", Demo {})
+    let all = t.problems()
+    assert all.contains("Unknown attribute \"onclik\" in <button>. Did you mean \"onclick\"?")
+    assert all.contains("Unknown property \"colr\". Did you mean \"color\"?")
+    assert all.contains("calc(1px + 2px)")
+    let missing = Tester.new("<p>{nam}</p>", Demo {})
+    assert missing.problems().contains("nam")
+}
+
+priv fn asks(mut _s: Demo, move e: Event, mut c: Ctl) {
+    match e.name { "go" => { c.focus("b"); c.copy_text("hi"); c.title("New") }, _ => {} }
+}
+
+test "a program can move the focus, copy and change the title" {
+    let t = Tester.new("<button onclick=go>x</button><input id=b bind=name>", Demo {})
+    t.click("button", asks)
+    t.page.text("z")
+    pump(mut t.page, mut t.state, mut t.ctl, asks)
+    assert t.state.name == "z" && (t.ctl.copied ?? "") == "hi" && (t.ctl.new_title ?? "") == "New"
+}
+
+test "pictures are read from files, and a missing one is a mistake" {
+    provide { std.sys.SystemFs } {
+        let t = Tester.new("<img id=a src='docs/screenshot.png' width=100><img src='nope.png'>", Demo {})
+        t.page.load_pictures()
+        t.page.settle()
+        let a = t.page.area_of(t.page.find("#a"))
+        assert a.x1 - a.x0 == 100 && a.y1 - a.y0 > 20
+        assert t.problems() == "1:47: Image \"nope.png\": can't open the file.\n"
+    }
+}
+
+test "text from the state is never read as HTML" {
+    let t = Tester.new("<p>{name}</p><input id=a value='{name}' placeholder='x'>", Demo { name: "<b>{draft}</b> \"&amp;'" })
+    assert t.text("p") == "<b>{draft}</b> \"&amp;'" && t.value("#a") == "<b>{draft}</b> \"&amp;'" && t.count("b") == 0
+}

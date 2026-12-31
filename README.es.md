@@ -23,6 +23,12 @@ También puedes descargar el repositorio y abrir `web/storm.html` o `web/index.h
 
 No necesitas Blood: [`js/`](js/README.es.md) tiene un paquete para navegadores y Node, con hojas de sprites, transparencia y tipos de TypeScript. Otros dos juegos lo muestran: [Crystal Cave](https://denilsonlab.github.io/redraw/js/examples/cave.html) y [Fireflies](https://denilsonlab.github.io/redraw/js/examples/fireflies.html).
 
+## Ventanas de escritorio
+
+[**Redraw UI**](ui/README.es.md) hace programas de escritorio en Blood con HTML y CSS: ventanas, botones, formularios, tablas y diálogos, dibujados con esta librería y sin ninguna otra. De momento, en Linux.
+
+![Un programa de inventario hecho con Redraw UI](docs/ui-inventory.png)
+
 ## Úsala desde Blood
 
 Un lienzo es un slice `[u32]` con un número por píxel, más un `Size`. La memoria es tuya: Redraw solo escribe en ella y no reserva nada.
@@ -162,6 +168,7 @@ Esto ejecuta los tests y vuelve a generar las dos páginas en `web/` y el WebAss
 | `bridge/` | Las funciones que llama el paquete de JavaScript |
 | `js/` | El paquete de JavaScript, con sus ejemplos y tests |
 | `web/` | Las plantillas y las páginas generadas |
+| `ui/`, `demos/` | Redraw UI y sus programas de ejemplo |
 
 ¿Es tu primera vez con Blood? Empieza por [LEARNING.es.md](LEARNING.es.md).
 

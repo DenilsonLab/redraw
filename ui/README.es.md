@@ -1,0 +1,123 @@
+# Redraw UI
+
+[English](README.md) · **Español**
+
+Ventanas de escritorio para [Blood](https://blood-lang.org), descritas con HTML y CSS. Sin navegador, sin JavaScript y sin otras librerías: los lectores de HTML y CSS, la colocación, las letras, el dibujo y la conexión con la pantalla son código Blood de esta carpeta y de [`redraw`](../README.es.md).
+
+![Un programa de inventario con menú lateral, cifras, buscador y tabla](../docs/ui-inventory.png)
+
+Hoy funciona en Linux, con X11 y también en escritorios Wayland gracias a XWayland. Después vendrá Windows.
+
+## Una ventana con un botón
+
+```blood
+namespace counter
+
+@derive(std.Json)
+struct App { count: i64 = 0 }
+
+const PAGE: str = r#"
+<h1>{count}</h1>
+<button class="primary" onclick="more">Más</button>
+"#
+
+fn on(mut a: App, move e: redraw_ui.Event, mut _c: redraw_ui.Ctl) {
+    match e.name { "more" => a.count += 1, _ => {} }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } { redraw_ui.run(redraw_ui.Window { title: "Contador" }, PAGE, App {}, on) }
+}
+```
+
+El struct es el estado, la página lo muestra y `on` lo cambia. No hay más que aprender: no se crean, conectan ni refrescan componentes.
+
+## Instala
+
+Copia las carpetas `redraw/` y `ui/` en tu proyecto, ponlas en `workspace.blood` y declara `redraw_ui` en tu paquete. [GUIDE.md](GUIDE.md) tiene los archivos exactos.
+
+## Documentación
+
+**[GUIDE.md](GUIDE.md)** es toda la API en una página (en inglés): plantilla, eventos, elementos, CSS, pruebas y errores frecuentes.
+
+### Con un asistente de IA
+
+Dale `GUIDE.md`. Es corta, cabe en cualquier contexto y está escrita para eso. Esto le ayuda a trabajar sin pantalla:
+
+- Los errores dicen la línea, la columna y qué escribir: `12:6: Unknown attribute "onclik" in <button>. Did you mean "onclick"?`
+- `Tester` hace clic y escribe en las pruebas, sin abrir una ventana.
+- `REDRAW_UI_SHOT=page.png` guarda una imagen de la página y termina.
+
+## Qué tiene
+
+- HTML con condiciones, listas y campos en los dos sentidos. El texto del estado siempre es texto, nunca HTML.
+- CSS con flex, grid, tablas, variables, `:hover`, `@media`, sombras, esquinas redondas y desplazamiento.
+- Campos de texto con selección, deshacer, portapapeles y acentos. Casillas, opciones, listas, deslizadores, números y textos largos.
+- Diálogos, ayudas emergentes, atajos de teclado, y el tabulador para llegar a todo.
+- Un aspecto propio, claro y oscuro, que no necesita CSS.
+- Las fuentes del sistema, con bordes suaves, y dibujo nítido en pantallas de alta densidad.
+
+## Demos
+
+| | |
+|---|---|
+| [`counter`](../demos/counter/main.blood) | El programa más pequeño |
+| [`todo`](../demos/todo/main.blood) | Una lista de tareas que se guarda en un archivo |
+| [`inventory`](../demos/inventory/main.blood) | Una tabla con buscador, un formulario con comprobaciones, ajustes y tema oscuro |
+| [`speed`](../demos/speed/main.blood) | Las medidas de abajo |
+
+```bash
+blood run inventory.main --release
+```
+
+![El mismo programa con el tema oscuro y una lista abierta](../docs/ui-dark.png)
+
+## Velocidad
+
+Una lista de 1000 filas, cada una con casilla, texto y botón, en una ventana de 1280 x 800:
+
+| | Tiempo |
+|---|---:|
+| Primera imagen | 4,9 ms |
+| Cambio del estado | 2,6 ms |
+| Puntero sobre otra fila | 1,9 ms |
+| Desplazamiento | 2,4 ms |
+
+Intel(R) Xeon(R) Processor, un hilo, Blood 0.0.26, con la fuente de píxeles. Repítelo con `blood run speed.main --release`. Los tiempos no incluyen el envío de la imagen a la pantalla.
+
+A 60 imágenes por segundo hay 16,7 ms para cada una. Solo se dibujan y envían las zonas que cambian. Si no hay nada que hacer, el programa duerme y no usa el procesador. La demo `todo` es un solo archivo de 1,3 MB y usó 8 MB de memoria al abrirse.
+
+## Cómo está hecha
+
+Cada archivo hace una cosa, y solo los dos últimos saben de ventanas:
+
+| Archivo | Qué hace |
+|---|---|
+| `data.blood` | Lee el estado, como JSON |
+| `html.blood`, `css.blood` | Leen la página y sus estilos, y encuentran errores |
+| `dom.blood`, `style.blood` | Unen página y estado en nodos, y dan a cada uno su aspecto |
+| `font.blood` | Lee fuentes TrueType y dibuja letras |
+| `layout.blood` | Decide dónde va cada cosa |
+| `paint.blood`, `canvas.blood` | Hacen la lista de lo que se dibuja, la comparan con la anterior y dibujan la diferencia |
+| `page.blood`, `edit.blood` | Puntero, teclado, foco y campos de texto |
+| `testing.blood` | `Tester` e imágenes de una página |
+| `app.blood` | El ciclo del programa |
+| `x11.blood`, `keys.blood` | La ventana en Linux |
+
+Otro sistema solo necesita un archivo como `x11.blood`.
+
+Blood tiene un paquete oficial `ui` que dibuja con la tarjeta gráfica y necesita `wgpu-native`. Redraw UI solo necesita el procesador y lo que ya trae un escritorio Linux.
+
+## Limitaciones
+
+- De momento, solo Linux. Aún no hay ventana para Windows ni macOS.
+- Una ventana por programa. Los diálogos van dentro. No hay selector de archivos ni menú del sistema.
+- Sin JavaScript. No es un navegador y no abre sitios web.
+- Sin animaciones, degradados, `transform` ni `calc()`. La guía tiene la lista del CSS que funciona.
+- Las fuentes deben ser TrueType (`.ttf`). Los emojis no tienen color.
+- No funciona con lectores de pantalla.
+- Sin texto de derecha a izquierda ni métodos de entrada para chino, japonés o coreano.
+- Las imágenes solo pueden ser PNG.
+- `overflow: hidden` corta el contenido con esquinas rectas, y `opacity` se aplica por separado a cada elemento de dentro.
+- Se colocan todas las filas de una lista, visibles o no. A partir de unos miles, muéstralas por páginas.
+- No admite pantallas remotas (`ssh -X`).

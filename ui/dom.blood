@@ -171,11 +171,19 @@ fn Builder.add(mut b: Builder, t: Template, data: Data, at: u32, parent: u32, se
     let item = data.at(list).first
     let i: u64 = 0
     let depth = b.locals.len()
+    let used: Set<u64> = Set.new()
     while item != NONE {
         b.locals.push(Local { name: each.item.clone(), value: item, index: 0, is_index: false })
         if each.index.len() > 0 { b.locals.push(Local { name: each.index.clone(), value: NONE, index: i, is_index: true }) }
         // With `key`, a row keeps its focus and scroll when the list changes order.
         let own = if tag.key.len() > 0 { hash_text(b.value(tag, data, tag.key)) } else { i + 1 }
+        if tag.key.len() > 0 {
+            if used.contains(own) {
+                b.out.problems.push(Problem { line: tag.line, col: tag.col, message: "Two items of \"${each.path}\" have the key \"${b.value(tag, data, tag.key)}\". Each needs its own." })
+                own = mix(own, i + 1)
+            }
+            used.insert(own)
+        }
         b.add_one(t, data, at, parent, mix(mix(seed, at.to_u64() + 1), own))
         b.locals.truncate(depth)
         item = data.at(item).next

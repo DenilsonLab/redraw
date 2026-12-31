@@ -279,7 +279,7 @@ fn Page.key(mut p: Page, key: Key, mods: Mods) {
             if n != NONE {
                 p.leave_field()
                 let form = p.doc.dom.closest(n, .Form)
-                if form != NONE { let _ = p.emit(form, "onsubmit") }
+                if form != NONE && p.can_submit(form) { let _ = p.emit(form, "onsubmit") }
             } else if f != NONE { p.activate(f) }
         }
         .Up | .Down | .Left | .Right => p.arrow(f, key),
@@ -487,4 +487,14 @@ fn Page.move_caret(mut p: Page, to: u64, select: bool) {
     if !select { p.typing.anchor = to }
     p.joined = false
     p.follow_caret()
+}
+
+/// Enter does what the button of the form would do, which is nothing if it's disabled.
+fn Page.can_submit(p: Page, form: u32) -> bool {
+    for i in 0..p.doc.dom.nodes.len() {
+        let node = p.doc.dom.nodes[i]
+        if node.el != .Button || (p.doc.dom.attr(i.to_u32(), "type") ?? "submit") != "submit" { continue }
+        if p.doc.dom.is_in(i.to_u32(), form) { return !node.disabled }
+    }
+    true
 }

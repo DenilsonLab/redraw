@@ -1,0 +1,123 @@
+# Redraw UI
+
+**English** · [Español](README.es.md)
+
+Desktop windows for [Blood](https://blood-lang.org), described with HTML and CSS. No browser, no JavaScript and no other libraries: the HTML and CSS readers, the layout, the fonts, the drawing and the connection to the screen are all Blood code in this folder and in [`redraw`](../README.md).
+
+![A stock manager with a side bar, figures, a search box and a table](../docs/ui-inventory.png)
+
+It works on Linux today, on X11 and on Wayland desktops through XWayland. Windows comes next.
+
+## A window with a button
+
+```blood
+namespace counter
+
+@derive(std.Json)
+struct App { count: i64 = 0 }
+
+const PAGE: str = r#"
+<h1>{count}</h1>
+<button class="primary" onclick="more">More</button>
+"#
+
+fn on(mut a: App, move e: redraw_ui.Event, mut _c: redraw_ui.Ctl) {
+    match e.name { "more" => a.count += 1, _ => {} }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } { redraw_ui.run(redraw_ui.Window { title: "Counter" }, PAGE, App {}, on) }
+}
+```
+
+The struct is the state, the page shows it, and `on` changes it. There is nothing else to learn: no widgets to create, connect or refresh.
+
+## Install
+
+Copy the folders `redraw/` and `ui/` into your project, list them in `workspace.blood`, and declare `redraw_ui` in your package. [GUIDE.md](GUIDE.md) has the exact files.
+
+## Documentation
+
+**[GUIDE.md](GUIDE.md)** is the whole API in one page: template, events, elements, CSS, tests and common mistakes.
+
+### With an AI assistant
+
+Give it `GUIDE.md`. It is short enough to fit in any context, and it was written for that. These help it work without a screen:
+
+- Mistakes come with line, column and what to write instead: `12:6: Unknown attribute "onclik" in <button>. Did you mean "onclick"?`
+- `Tester` clicks and types in tests, with no window.
+- `REDRAW_UI_SHOT=page.png` writes a picture of the page and exits.
+
+## What it has
+
+- HTML with conditions, lists and two-way fields. Text from the state is always text, never HTML.
+- CSS with flex, grid, tables, variables, `:hover`, `@media`, shadows, round corners and scrolling.
+- Text fields with selection, undo, clipboard and accents. Check boxes, radios, lists, sliders, number fields and text areas.
+- Dialogs, tooltips, keyboard shortcuts, and Tab to reach everything.
+- A default look, light and dark, that needs no CSS.
+- The fonts of the system, with smooth edges, and sharp drawing on high-density screens.
+
+## Demos
+
+| | |
+|---|---|
+| [`counter`](../demos/counter/main.blood) | The smallest program |
+| [`todo`](../demos/todo/main.blood) | A to-do list saved in a file |
+| [`inventory`](../demos/inventory/main.blood) | A table with search, a form with checks, settings and a dark theme |
+| [`speed`](../demos/speed/main.blood) | The measurements below |
+
+```bash
+blood run inventory.main --release
+```
+
+![The same program with the dark theme and a list open](../docs/ui-dark.png)
+
+## Speed
+
+A list of 1000 rows, each with a check box, a text and a button, in a window of 1280 x 800:
+
+| | Time |
+|---|---:|
+| First picture | 4.9 ms |
+| Change of the state | 2.6 ms |
+| Pointer over another row | 1.9 ms |
+| Scroll | 2.4 ms |
+
+Intel(R) Xeon(R) Processor, one thread, Blood 0.0.26, with the pixel font. Repeat it with `blood run speed.main --release`. These times don't include sending the picture to the screen.
+
+At 60 frames per second there are 16.7 ms for each. Only the areas that change are drawn and sent. With nothing to do, the program sleeps and uses no processor. The `todo` demo is a single file of 1.3 MB and used 8 MB of memory when open.
+
+## How it is made
+
+Each file does one thing, and only the last two know about windows:
+
+| File | What it does |
+|---|---|
+| `data.blood` | Reads the state, as JSON |
+| `html.blood`, `css.blood` | Read the page and its styles, and find mistakes |
+| `dom.blood`, `style.blood` | Join page and state into nodes, and give each its look |
+| `font.blood` | Reads TrueType fonts and draws letters |
+| `layout.blood` | Decides where everything goes |
+| `paint.blood`, `canvas.blood` | Make a list of what to draw, compare it with the last one and draw the difference |
+| `page.blood`, `edit.blood` | Pointer, keyboard, focus and text fields |
+| `testing.blood` | `Tester` and pictures of a page |
+| `app.blood` | The loop of the program |
+| `x11.blood`, `keys.blood` | The window on Linux |
+
+A new system only needs a file like `x11.blood`.
+
+Blood has an official `ui` package that draws with the GPU and needs `wgpu-native`. Redraw UI needs only the processor and what a Linux desktop already has.
+
+## Limitations
+
+- Linux only, for now. There is no Windows or macOS window yet.
+- One window for each program. Dialogs are inside it. There is no file picker or system menu.
+- No JavaScript. This isn't a browser and it can't open web sites.
+- No animations, gradients, `transform` or `calc()`. The guide has the list of what CSS works.
+- Fonts must be TrueType (`.ttf`). Emoji have no color.
+- Not accessible to screen readers.
+- No right-to-left text, and no input methods for Chinese, Japanese or Korean.
+- Pictures are PNG only.
+- `overflow: hidden` cuts what is inside with square corners, and `opacity` applies to each element inside separately.
+- All rows of a list are laid out, visible or not. Beyond some thousands, show them in pages.
+- Remote displays (`ssh -X`) are not supported.
