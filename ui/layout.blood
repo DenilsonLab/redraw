@@ -310,6 +310,13 @@ fn Layout.child_width(mut l: Layout, doc: Doc, n: u32, k: Look, whole: f32, stre
     limit(w, k.min_w, k.max_w, .Some(whole))
 }
 
+/// The width of an item of a column or grid. There, buttons and fields do fill the line.
+fn Layout.item_width(mut l: Layout, doc: Doc, n: u32, k: Look, whole: f32, stretch: bool) -> f32 {
+    let fills = match doc.dom.node(n).el { .Button | .Field | .Area | .Select | .Range | .Progress => true, _ => false }
+    if !(fills && stretch && k.width.unit == .Auto) { return l.child_width(doc, n, k, whole, stretch) }
+    limit(whole - k.margin[1].or_zero(whole) - k.margin[3].or_zero(whole), k.min_w, k.max_w, .Some(whole))
+}
+
 /// Controls, pictures and tables don't fill the line on their own.
 fn Doc.shrinks(d: Doc, n: u32) -> bool {
     match d.dom.node(n).el {
@@ -819,7 +826,7 @@ fn Layout.flex(mut l: Layout, doc: Doc, n: u32, k: Look, x0: f32, y0: f32, w: f3
             it.low = ck.min_w.of(w) ?? if free_scroll { 0.0 } else { std.num.min(least, ck.width.of(w) ?? least) }
             it.high = ck.max_w.of(w) ?? huge
         } else {
-            let cw = l.child_width(doc, c, ck, w, stretches(k, ck))
+            let cw = l.item_width(doc, c, ck, w, stretches(k, ck))
             it.cross = cw
             it.before = ck.margin[0].or_zero(w)
             it.after = ck.margin[2].or_zero(w)
@@ -1110,7 +1117,7 @@ fn Layout.grid(mut l: Layout, doc: Doc, n: u32, k: Look, x0: f32, y0: f32, w: f3
             let mt = ck.margin[0].or_zero(area)
             let mb = ck.margin[2].or_zero(area)
             let ml = ck.margin[3].or_zero(area)
-            let cw = l.child_width(doc, cell.0, ck, area, k.justify != .Center)
+            let cw = l.item_width(doc, cell.0, ck, area, k.justify != .Center)
             let tall = heights[cell.3] - mt - mb
             let ch = if a == .Stretch && ck.height.unit == .Auto && !is_text { limit(tall, ck.min_h, ck.max_h, .Some(tall)) } else { l.height(doc, cell.0, cw, .Some(tall)) }
             let dx = if k.justify == .Center || (ck.margin[1].unit == .Auto && ck.margin[3].unit == .Auto) { (area - cw) / 2.0 } else { ml }

@@ -1,0 +1,8 @@
+/// A stock manager: search, a table, a form in a dialog, settings and a dark theme.
+Package {
+    name: "inventory"
+    version: "0.1.0"
+    entry: "inventory.main"
+    deps: [Dep { name: "redraw_ui", caps: [.Fs, .Net, .Env, .Clock, .Stdio] }]
+    caps: [.Fs, .Net, .Env, .Clock, .Stdio]
+}

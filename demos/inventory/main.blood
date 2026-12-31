@@ -1,0 +1,292 @@
+/// A stock manager: search, a table, a form in a dialog, settings and a dark theme.
+namespace inventory
+
+@derive(std.Json)
+struct Product { id: i64, name: str, kind: str, stock: i64, price: f64 }
+
+/// The form of the dialog. Its price is a text, so that the program can say what is wrong with it.
+@derive(std.Json)
+struct Form { id: i64 = 0, name: str = "", kind: str = "tools", stock: i64 = 0, price: str = "", error: str = "" }
+
+/// What a row of the table shows.
+@derive(std.Json)
+struct Row { id: i64, name: str, kind: str, stock: i64, price: str, low: bool }
+
+@derive(std.Json)
+struct App {
+    products: Vec<Product> = []
+    tab: str = "stock"
+    search: str = ""
+    kind: str = "all"
+    // Settings
+    dark: bool = false
+    low_at: i64 = 5
+    order: str = "name"
+    notes: str = ""
+    // Dialogs
+    editing: bool = false
+    form: Form = Form {}
+    deleting: i64 = 0
+    deleting_name: str = ""
+    // Worked out by `refresh`.
+    rows: Vec<Row> = []
+    low: i64 = 0
+    units: i64 = 0
+    value: str = ""
+    full: i64 = 0
+}
+
+const ROOM: i64 = 200
+
+const PAGE: str = r#"
+<style>
+  body { margin: 0; height: 100vh; }
+  .app { height: 100vh; display: flex; background: var(--bg); color: var(--text); }
+  nav { width: 176px; padding: 18px 12px; display: flex; flex-direction: column; gap: 4px; background: var(--surface); border-right: 1px solid var(--line); }
+  nav b { padding: 0 10px 12px; font-size: 17px; }
+  nav button { justify-content: flex-start; text-align: left; }
+  nav .on { background: var(--hover); font-weight: bold; }
+  nav .room { margin-top: auto; padding: 10px; color: var(--muted); font-size: 12px; }
+  nav progress { width: 100%; margin-top: 6px; }
+  main { flex: 1; min-width: 0; padding: 22px; display: flex; flex-direction: column; gap: 16px; }
+  .bar { display: flex; gap: 10px; align-items: center; }
+  .bar .search { flex: 1; min-width: 80px; }
+  h1 { margin: 0; flex: 1; font-size: 22px; }
+  .figures { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .figure { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  .figure span { color: var(--muted); font-size: 12px; }
+  .figure div { font-size: 22px; font-weight: bold; }
+  .table { flex: 1; min-height: 0; overflow: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+  .number { text-align: right; }
+  .low { color: var(--danger); font-weight: bold; }
+  .empty { padding: 40px; text-align: center; color: var(--muted); }
+  .settings { display: grid; grid-template-columns: 150px 1fr; gap: 14px 18px; align-items: center; max-width: 520px; }
+  .settings textarea { width: 100%; height: 90px; }
+  dialog { width: 380px; }
+  .fields { display: grid; grid-template-columns: 80px 1fr; gap: 10px; align-items: center; margin: 14px 0; }
+  .fields input, .fields select { width: 100%; }
+  .end { display: flex; justify-content: flex-end; gap: 8px; }
+  .error { color: var(--danger); margin: 0 0 12px; }
+</style>
+
+<div class="app" class:dark="dark">
+  <nav>
+    <b>Stockroom</b>
+    <button class="plain" class:on="tab == 'stock'" onclick="tab(stock)">Stock</button>
+    <button class="plain" class:on="tab == 'settings'" onclick="tab(settings)">Settings</button>
+    <div class="room">{units} of 200 places used<progress value="{full}" max="100"></progress></div>
+  </nav>
+
+  <main if="tab == 'stock'">
+    <div class="bar">
+      <h1>Stock</h1>
+      <button class="primary" onclick="new" shortcut="ctrl+n" title="Ctrl+N">New product</button>
+    </div>
+    <div class="figures">
+      <div class="figure"><span>Products</span><div>{products.length}</div></div>
+      <div class="figure"><span>Running low</span><div class:low="low > 0">{low}</div></div>
+      <div class="figure"><span>Value</span><div>{value}</div></div>
+    </div>
+    <div class="bar">
+      <input class="search" type="search" bind="search" placeholder="Search by name">
+      <select bind="kind">
+        <option value="all">Every kind</option>
+        <option value="tools">Tools</option>
+        <option value="paint">Paint</option>
+        <option value="wood">Wood</option>
+      </select>
+    </div>
+    <div class="table">
+      <table>
+        <thead><tr><th>Name</th><th>Kind</th><th class="number">Stock</th><th class="number">Price</th><th></th></tr></thead>
+        <tbody>
+          <tr each="r in rows" key="r.id">
+            <td>{r.name}</td><td>{r.kind}</td>
+            <td class="number" class:low="r.low">{r.stock}</td><td class="number">{r.price}</td>
+            <td class="number"><button class="plain edit" onclick="edit({r.id})">Edit</button><button class="plain delete" onclick="ask({r.id})">Delete</button></td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="empty" if="!rows.length">No product matches. Try another name or kind.</p>
+    </div>
+  </main>
+
+  <main if="tab == 'settings'">
+    <h1 style="flex: none">Settings</h1>
+    <div class="settings">
+      <span>Theme</span>
+      <label><input id="dark" type="checkbox" bind="dark"> Dark</label>
+      <span>Low stock under</span>
+      <div class="bar"><input id="low" type="range" min="0" max="20" bind="low_at"><b>{low_at}</b></div>
+      <span>Order by</span>
+      <div class="bar">
+        <label><input type="radio" value="name" bind="order"> Name</label>
+        <label><input type="radio" value="stock" bind="order"> Stock</label>
+        <label><input type="radio" value="price" bind="order"> Price</label>
+      </div>
+      <span>Notes</span>
+      <textarea bind="notes" placeholder="Suppliers, phone numbers…"></textarea>
+    </div>
+  </main>
+
+  <dialog if="editing" onclose="cancel">
+    <form onsubmit="save">
+      <h2 if="form.id == 0">New product</h2>
+      <h2 if="form.id != 0">Edit product</h2>
+      <div class="fields">
+        <label for="name">Name</label><input id="name" bind="form.name" autofocus>
+        <label for="kind">Kind</label>
+        <select id="kind" bind="form.kind"><option value="tools">Tools</option><option value="paint">Paint</option><option value="wood">Wood</option></select>
+        <label for="stock">Stock</label><input id="stock" type="number" min="0" bind="form.stock">
+        <label for="price">Price</label><input id="price" bind="form.price" placeholder="0.00">
+      </div>
+      <p class="error" if="form.error">{form.error}</p>
+      <div class="end"><button type="button" onclick="cancel">Cancel</button><button class="primary" type="submit">Save</button></div>
+    </form>
+  </dialog>
+
+  <dialog if="deleting != 0" onclose="keep">
+    <h2>Delete {deleting_name}?</h2>
+    <p>This can't be undone.</p>
+    <div class="end"><button onclick="keep">Keep it</button><button id="delete" class="danger" onclick="delete">Delete</button></div>
+  </dialog>
+</div>
+"#
+
+/// A price with two decimals.
+fn money(v: f64) -> str {
+    let cents = std.f64.round(v * 100.0).to_i64()
+    let rest = cents % 100
+    "$$${cents / 100}.${if rest < 10 { "0" } else { "" }}$rest"
+}
+
+fn sample() -> App {
+    let a = App {}
+    let names: [(str, str, i64, f64); 7] = [("Hammer", "tools", 14, 12.5), ("Tape measure", "tools", 3, 6.9), ("White paint, 5 l", "paint", 22, 31.0), ("Pine board", "wood", 40, 4.25), ("Wood stain", "paint", 2, 11.8), ("Screwdriver set", "tools", 9, 24.0), ("Plywood sheet", "wood", 7, 18.6)]
+    for i in 0..names.len {
+        let (name, kind, stock, price) = names[i]
+        a.products.push(Product { id: i.to_i64() + 1, name: name.clone(), kind: kind.clone(), stock, price })
+    }
+    a.refresh()
+    a
+}
+
+fn App.goes_before(a: App, x: Product, y: Product) -> bool {
+    match a.order { "stock" => x.stock < y.stock, "price" => x.price < y.price, _ => std.text.ascii_lower_str(x.name) < std.text.ascii_lower_str(y.name) }
+}
+
+fn App.refresh(mut a: App) {
+    a.rows = []
+    a.low = 0
+    a.units = 0
+    let value = 0.0
+    let wanted = std.text.ascii_lower_str(a.search.trim())
+    let shown: Vec<Product> = []
+    for p in a.products {
+        if p.stock < a.low_at { a.low += 1 }
+        a.units += p.stock
+        value += p.stock.to_f64() * p.price
+        if (a.kind != "all" && p.kind != a.kind) || !std.text.ascii_lower_str(p.name).contains(wanted) { continue }
+        let at = shown.len()
+        while at > 0 && a.goes_before(p, shown[at - 1]) { at -= 1 }
+        let _ = try shown.insert(at, p.clone())
+    }
+    for p in shown { a.rows.push(Row { id: p.id, name: p.name.clone(), kind: p.kind.clone(), stock: p.stock, price: money(p.price), low: p.stock < a.low_at }) }
+    a.value = money(value)
+    a.full = std.num.min(a.units * 100 / ROOM, 100i64)
+}
+
+/// Checks the form and saves the product, or says what is wrong.
+fn App.save(mut a: App) {
+    let name = a.form.name.trim()
+    if name.len() == 0 { a.form.error = "Write a name."; return }
+    let price = std.num.parse_f64(a.form.price.trim()) ?? -1.0
+    if price < 0.0 { a.form.error = "The price must be a number, such as 9.90."; return }
+    if a.form.stock < 0 { a.form.error = "The stock can't be negative."; return }
+    let made = Product { id: a.form.id, name: move name, kind: a.form.kind.clone(), stock: a.form.stock, price }
+    if made.id == 0 {
+        for p in a.products { made.id = std.num.max(made.id, p.id) }
+        made.id += 1
+        a.products.push(move made)
+    } else {
+        for i in 0..a.products.len() { if a.products[i].id == made.id { a.products[i] = made.clone() } }
+    }
+    a.editing = false
+}
+
+fn on(mut a: App, move e: redraw_ui.Event, mut _c: redraw_ui.Ctl) {
+    match e.name {
+        "tab" => a.tab = e.arg.clone(),
+        "new" => { a.form = Form {}; a.editing = true }
+        "edit" => for p in a.products {
+            if p.id == e.int() {
+                a.form = Form { id: p.id, name: p.name.clone(), kind: p.kind.clone(), stock: p.stock, price: "${p.price}" }
+                a.editing = true
+            }
+        },
+        "save" => a.save(),
+        "cancel" => a.editing = false,
+        "ask" => for p in a.products { if p.id == e.int() { a.deleting = p.id; a.deleting_name = p.name.clone() } },
+        "keep" => a.deleting = 0,
+        "delete" => {
+            a.products = [p.clone() for p in a.products if p.id != a.deleting]
+            a.deleting = 0
+        }
+        _ => {}
+    }
+    a.refresh()
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } { redraw_ui.run(redraw_ui.Window { title: "Stockroom", w: 860, h: 580 }, PAGE, sample(), on) }
+}
+
+priv fn open() -> redraw_ui.Tester<App> { redraw_ui.Tester.new(PAGE, sample()) }
+
+test "search and kind narrow the table" {
+    let t = open()
+    assert t.problems() == "" && t.count("tbody tr") == 7
+    t.type_in(".search", "wood", on)
+    assert t.count("tbody tr") == 2
+    t.type_in(".search", "nothing", on)
+    assert t.is_visible(".empty")
+}
+
+test "a new product needs a name and a price" {
+    let t = open()
+    t.press("ctrl+n", on)
+    t.press("enter", on)
+    assert t.text(".error") == "Write a name."
+    t.type_in("#name", "Saw", on)
+    t.type_in("#price", "abc", on)
+    t.press("enter", on)
+    assert t.text(".error") == "The price must be a number, such as 9.90."
+    t.type_in("#price", "15.5", on)
+    t.type_in("#stock", "4", on)
+    t.press("enter", on)
+    assert !t.is_visible("dialog") && t.count("tbody tr") == 8
+    assert t.state.products[7].price == 15.5 && t.state.products[7].stock == 4
+}
+
+test "prices have two decimals" {
+    assert money(6.9) == "$$6.90" && money(0.0) == "$$0.00" && money(1200.555) == "$$1200.56"
+}
+
+test "deleting asks first" {
+    let t = open()
+    t.click(".delete", on)
+    assert t.text("h2") == "Delete Hammer?"
+    t.press("escape", on)
+    assert t.count("tbody tr") == 7
+    t.click(".delete", on)
+    t.click("#delete", on)
+    assert t.count("tbody tr") == 6
+}
+
+test "settings change what counts as low" {
+    let t = open()
+    assert t.state.low == 2
+    t.click("nav button:nth-child(3)", on)
+    t.click("#low", on)
+    assert t.state.low_at == 10 && t.state.low == 4
+}

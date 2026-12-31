@@ -198,7 +198,7 @@ fn Builder.add_one(mut b: Builder, t: Template, data: Data, at: u32, parent: u32
         if a.name == "bind" {
             let path = a.parts[0].text.clone()
             match data.look(path, b.locals) {
-                .Node(v) => n.bind = v,
+                .Node(v) => { n.bind = v; n.attrs.push(("bind", path.clone())) }
                 _ => b.missing(tag, path, data),
             }
             continue

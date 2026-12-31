@@ -1,0 +1,8 @@
+/// The smallest program with a window.
+Package {
+    name: "counter"
+    version: "0.1.0"
+    entry: "counter.main"
+    deps: [Dep { name: "redraw_ui", caps: [.Fs, .Net, .Env, .Clock, .Stdio] }]
+    caps: [.Fs, .Net, .Env, .Clock, .Stdio]
+}

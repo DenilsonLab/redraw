@@ -39,7 +39,7 @@ ul, ol { padding-left: 22px; }
 nav ul, nav ol { list-style: none; padding: 0; }
 fieldset { border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; margin: 10px 0; }
 legend { margin-bottom: 8px; }
-table { display: table; }
+table { display: table; width: 100%; }
 thead, tbody, tfoot { display: table-row-group; }
 tr { display: table-row; }
 td, th { display: table-cell; padding: 7px 10px; border-bottom: 1px solid var(--line); text-align: left; }

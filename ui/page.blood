@@ -4,6 +4,9 @@ namespace redraw_ui
 
 /// Something the user did. For `onclick="remove({item.id})"`, `name` is "remove" and `arg` is the
 /// id. `value` is the text or state of the control, if there is one.
+///
+/// Some events come on their own: "input" after a `bind` changes the state, with its path in `arg`;
+/// "tick" if the window asked for it, and "closing" when the window closes.
 pub struct Event { pub name: str, pub arg: str = "", pub value: str = "" }
 
 /// The argument as a whole number, or 0.
@@ -550,11 +553,12 @@ fn Page.change(mut p: Page, n: u32, value: str, done: bool) {
     let known = false
     for i in 0..p.edits.len() { if p.edits[i].key == key { p.edits[i].text = value.clone(); known = true } }
     if !known { p.edits.push(Edit { key, text: value.clone(), seen: move was }) }
+    let v = p.doc.dom.node(n).bind
+    if v != NONE { p.events.push(Event { name: "input", arg: p.doc.dom.attr(n, "bind") ?? "", value: value.clone() }) }
     let _ = p.emit(n, "oninput")
     if done { let _ = p.emit(n, "onchange") }
     let _ = p.emit_check(n)
     p.touch(.Style)
-    let v = p.doc.dom.node(n).bind
     if v == NONE { return }
     // A radio writes its own value, not whether it's on.
     let text = if p.doc.dom.node(n).el == .Radio { p.doc.dom.node(n).value.clone() } else { value.clone() }

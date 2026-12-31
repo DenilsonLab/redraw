@@ -21,6 +21,7 @@ priv fn on(mut s: Demo, move e: Event, mut c: Ctl) {
         "toggle" => for i in 0..s.items.len() { if s.items[i].id == e.int() { s.items[i].done = !s.items[i].done } },
         "ask" => s.asking = !s.asking,
         "quit" => c.quit(),
+        "input" => {}
         _ => s.log.push("${e.name}:${e.arg}:${e.value};"),
     }
 }

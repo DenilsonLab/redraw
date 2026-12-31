@@ -65,7 +65,8 @@ fn App.refresh(mut a: App) {
     }
 }
 
-fn on(mut a: App, move e: redraw_ui.Event, mut _c: redraw_ui.Ctl) needs { std.sys.Fs, std.sys.Stdio } {
+/// Every change of the state is here. It touches no file, so tests can use it.
+fn on(mut a: App, move e: redraw_ui.Event, mut _c: redraw_ui.Ctl) {
     match e.name {
         "add" => {
             let text = a.draft.trim()
@@ -80,6 +81,10 @@ fn on(mut a: App, move e: redraw_ui.Event, mut _c: redraw_ui.Ctl) needs { std.sy
         _ => return,
     }
     a.refresh()
+}
+
+fn on_and_save(mut a: App, move e: redraw_ui.Event, mut c: redraw_ui.Ctl) needs { std.sys.Fs, std.sys.Stdio } {
+    on(mut a, move e, mut c)
     save(a)
 }
 
@@ -102,6 +107,21 @@ fn load() -> App needs { std.sys.Fs } {
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let window = redraw_ui.Window { title: "Tasks", w: 460, h: 560 }
-        redraw_ui.run(window, PAGE, load(), on)
+        redraw_ui.run(window, PAGE, load(), on_and_save)
     }
+}
+
+test "a task is added, done and hidden by the filter" {
+    let t = redraw_ui.Tester.new(PAGE, App {})
+    assert t.problems() == "" && t.is_visible(".empty")
+    t.type_in("input", "Buy bread", on)
+    t.press("enter", on)
+    assert t.count(".task") == 1 && t.text("header span") == "1 left"
+    t.click(".task label", on)
+    assert t.text("header span") == "0 left"
+    t.click("footer button:nth-child(2)", on)
+    assert t.count(".task") == 0
+    t.click("footer button:nth-child(3)", on)
+    t.click(".task button", on)
+    assert t.state.tasks.len() == 0
 }
