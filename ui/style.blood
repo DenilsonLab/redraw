@@ -119,7 +119,8 @@ struct Styles {
     looks: Vec<Look> = []
     vars: Vec<Var> = []
     tracks: Vec<Tracks> = []
-    fonts: Vec<str> = []
+    /// Values of `font-family`. The first is the default font.
+    fonts: Vec<str> = [""]
     cache: Map<u64, u32> = Map.new()
     scene: Scene = Scene {}
 }

@@ -1,0 +1,13 @@
+/// Pictures for `<img>`.
+namespace redraw_ui
+
+/// Pixels in the format of `redraw`, already multiplied by their opacity.
+struct Picture { name: str, w: u32, h: u32, pixels: Vec<u32> }
+
+struct Pictures { list: Vec<Picture> = [] }
+
+/// The picture with this `src`, or `NONE`.
+fn Pictures.find(p: Pictures, name: str) -> u32 {
+    for i in 0..p.list.len() { if p.list[i].name == name { return i.to_u32() } }
+    NONE
+}

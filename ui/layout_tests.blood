@@ -1,0 +1,125 @@
+namespace redraw_ui
+
+/// A page laid out with the pixel font: every character is 6 wide and, at 10px, a line is 14 tall.
+struct Bench { doc: Doc, l: Layout }
+
+fn Bench.new(css: str, html: str, w: f32, h: f32) -> Bench {
+    let sheet = Sheet.new()
+    let base = sheet.add("html, body, div, p, ul, li { display: block } html { font-size: 10px } button, input { display: inline-block } table { display: table } tbody { display: table-row-group } tr { display: table-row } td { display: table-cell }")
+    let slips = sheet.add(css)
+    assert base.len() == 0 && slips.len() == 0
+    let doc = Doc { dom: Dom.build(Template.parse(html), Data.parse("{}")), styles: Styles {}, fonts: Fonts.pixel(), pictures: Pictures {}, faces: [] }
+    doc.styles.prepare(1.0, w, h)
+    doc.styles.assign(sheet, mut doc.dom)
+    doc.find_faces()
+    let l = Layout {}
+    l.run(doc, w, h)
+    Bench { doc: move doc, l: move l }
+}
+
+/// "x y w h" in the page of the element with this id.
+fn Bench.at(b: Bench, id: str) -> str {
+    for i in 0..b.doc.dom.nodes.len() {
+        if b.doc.dom.nodes[i].id != id { continue }
+        let (x, y) = b.l.origin(b.doc, i.to_u32())
+        let one = b.l.boxes[i]
+        return "${std.f32.round(x).to_i64()} ${std.f32.round(y).to_i64()} ${std.f32.round(one.w).to_i64()} ${std.f32.round(one.h).to_i64()}"
+    }
+    "missing"
+}
+
+/// The text of every line, separated by "|".
+fn Bench.lines(b: Bench) -> str {
+    let out = ""
+    let y: f32 = -1.0
+    for r in b.l.runs {
+        if y >= 0.0 && r.y != y { out.push("|") }
+        y = r.y
+        out.push(b.doc.dom.node(r.node).text[r.from.to_u64()..r.to.to_u64()].clone().replace("\n", " "))
+        if r.dots { out.push("…") }
+    }
+    out
+}
+
+test "blocks stack, fill the width and share margins" {
+    let b = Bench.new("div { margin: 10px; padding: 5px } #c { width: 50%; margin: 0 auto }", "<div id=a><p id=p>hi</p></div><div id=b></div><p id=c>x</p>", 200.0, 300.0)
+    assert b.at("a") == "10 10 180 24" && b.at("p") == "15 15 170 14"
+    assert b.at("b") == "10 44 180 10" && b.at("c") == "50 64 100 14"
+}
+
+test "text wraps between words, and spaces collapse" {
+    let b = Bench.new("", "<p>one  two\n three</p>", 60.0, 100.0)
+    assert b.lines() == "one two |three"
+    assert Bench.new("", "<p>one <b>tw</b>o x</p>", 42.0, 100.0).lines() == "one two |x"
+    assert Bench.new("", "<p>one <b>tw</b>o x</p>", 41.0, 100.0).lines() == "one |two x"
+}
+
+test "long words, Chinese, line breaks and nowrap" {
+    assert Bench.new("", "<p>abcdefgh</p>", 24.0, 100.0).lines() == "abcd|efgh"
+    assert Bench.new("", "<p>日本語</p>", 13.0, 100.0).lines() == "日本|語"
+    assert Bench.new("", "<p>a<br>b</p>", 100.0, 100.0).lines() == "a|b"
+    assert Bench.new("p { white-space: nowrap }", "<p>abc def</p>", 24.0, 100.0).lines() == "abc def"
+    assert Bench.new("p { white-space: nowrap; text-overflow: ellipsis; overflow: hidden }", "<p>abcdef</p>", 24.0, 100.0).lines() == "abc…"
+    assert Bench.new("p { white-space: pre }", "<p>a  b\n c</p>", 24.0, 100.0).lines() == "a  b| c"
+}
+
+test "boxes in a line sit on the text baseline" {
+    let b = Bench.new("button { padding: 4px 6px; border: 1px solid #000 } #t { height: 40px }", "<p id=p>a <button id=x>ok</button></p><button id=t>no</button>", 200.0, 300.0)
+    assert b.at("x") == "12 0 26 24" && b.at("p") == "0 0 200 24"
+    assert b.at("t") == "0 24 26 40"
+}
+
+test "flex shares space, aligns and keeps gaps" {
+    let row = ".r { display: flex; gap: 10px } "
+    let b = Bench.new("$row #b { flex: 1 }", "<div class=r><p id=a>ab</p><p id=b></p><p id=c>c</p></div>", 200.0, 300.0)
+    assert b.at("a") == "0 0 12 14" && b.at("b") == "22 0 162 14" && b.at("c") == "194 0 6 14"
+    let c = Bench.new("$row .r { justify-content: space-between; align-items: center; height: 50px }", "<div class=r><p id=a>ab</p><p id=b>x</p></div>", 200.0, 300.0)
+    assert c.at("a") == "0 18 12 14" && c.at("b") == "194 18 6 14"
+    let d = Bench.new("$row #b { margin-left: auto }", "<div class=r><p id=a>ab</p><p id=b>x</p></div>", 200.0, 300.0)
+    assert d.at("b") == "194 0 6 14"
+    let e = Bench.new("$row .r { flex-wrap: wrap } p { width: 90px }", "<div class=r><p id=a>a</p><p id=b>b</p><p id=c>c</p></div>", 195.0, 300.0)
+    assert e.at("b") == "100 0 90 14" && e.at("c") == "0 24 90 14"
+}
+
+test "flex items shrink to their contents but not below" {
+    let b = Bench.new(".r { display: flex } #a { width: 100px } #b { width: 100px; min-width: 0 } ", "<div class=r><p id=a>abcdefghij</p><p id=b>abcdefghij</p></div>", 100.0, 300.0)
+    assert b.at("a") == "0 0 60 28"
+    assert b.at("b").starts_with("60 0 40 ")
+}
+
+test "a column fills the window and its list scrolls" {
+    let css = "body { height: 100vh; display: flex; flex-direction: column } #list { flex: 1; overflow: auto } #big { height: 1000px }"
+    let b = Bench.new(css, "<p id=top>t</p><div id=list><div id=big></div></div><p id=end>e</p>", 200.0, 300.0)
+    assert b.at("top") == "0 0 200 14" && b.at("list") == "0 14 200 272" && b.at("end") == "0 286 200 14"
+    for i in 0..b.l.boxes.len() { if b.doc.dom.nodes[i].id == "list" { assert b.l.boxes[i].inner_h == 1000.0 } }
+}
+
+test "percentages of a stretched box work" {
+    let b = Bench.new(".r { display: flex; height: 80px } #a { width: 30px } #x { height: 50% }", "<div class=r><div id=a><div id=x></div></div></div>", 200.0, 300.0)
+    assert b.at("a") == "0 0 30 80" && b.at("x") == "0 0 30 40"
+}
+
+test "grid columns, spans and automatic fill" {
+    let b = Bench.new(".g { display: grid; grid-template-columns: 50px 1fr auto; gap: 10px } #d { grid-column: span 2 }", "<div class=g><p id=a>a</p><p id=b>b</p><p id=c>cc</p><p id=d>d</p></div>", 200.0, 300.0)
+    assert b.at("a") == "0 0 50 14" && b.at("b") == "60 0 118 14" && b.at("c") == "188 0 12 14" && b.at("d") == "0 24 178 14"
+    let c = Bench.new(".g { display: grid; grid-template-columns: repeat(auto-fill, minmax(60px, 1fr)) }", "<div class=g><p>a</p><p>b</p><p id=c>c</p><p id=d>d</p></div>", 200.0, 300.0)
+    assert c.at("c") == "133 0 67 14" && c.at("d") == "0 14 67 14"
+}
+
+test "tables size columns by their contents" {
+    let b = Bench.new("table { width: 100% }", "<table><tbody><tr id=r><td id=a>aaa</td><td id=b>b</td></tr><tr><td>a</td><td id=c>b<br>c</td></tr></tbody></table>", 240.0, 300.0)
+    assert b.at("a") == "0 0 180 14" && b.at("b") == "180 0 60 14" && b.at("r") == "0 0 240 14" && b.at("c") == "180 14 60 28"
+}
+
+test "absolute boxes hang from their positioned ancestor" {
+    let css = "#r { position: relative; margin: 10px; height: 50px; border: 1px solid #000 } #a { position: absolute; right: 5px; bottom: 5px } #f { position: fixed; inset: 0; width: 50px; height: 20px; margin: auto } #u { position: absolute; top: 100% }"
+    let b = Bench.new(css, "<div id=r><p>x</p><p id=a>ab</p><p id=u>u</p></div><div id=f></div>", 200.0, 300.0)
+    assert b.at("a") == "172 40 12 14" && b.at("f") == "75 140 50 20" && b.at("u") == "11 59 6 14"
+}
+
+test "a tiny window and deep nesting are fine" {
+    let html = "<p>hello there</p>"
+    for _i: u64 in 0..60 { html = "<div class=f><div class=c>$html</div></div>" }
+    let b = Bench.new(".f { display: flex; padding: 1px } .c { display: flex; flex-direction: column; flex: 1 }", html, 1.0, 1.0)
+    assert b.l.runs.len() > 0
+}
