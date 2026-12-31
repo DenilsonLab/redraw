@@ -1,0 +1,41 @@
+/// The smallest program with a window.
+namespace counter
+
+@derive(std.Json)
+struct App { count: i64 = 0 }
+
+const PAGE: str = r#"
+<style>
+  body { height: 100vh; margin: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; }
+  .count { font-size: 64px; font-weight: bold; line-height: 1; }
+  .row { display: flex; gap: 10px; }
+</style>
+<div class="count">{count}</div>
+<div class="row">
+  <button onclick="less" disabled="{count == 0}">Less</button>
+  <button class="primary" onclick="more" shortcut="ctrl+m" title="Ctrl+M">More</button>
+</div>
+"#
+
+fn on(mut a: App, move e: redraw_ui.Event, mut _c: redraw_ui.Ctl) {
+    match e.name {
+        "more" => a.count += 1,
+        "less" => a.count -= 1,
+        _ => {}
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, redraw_ui.Desktop } { redraw_ui.run(redraw_ui.Window { title: "Counter", w: 320, h: 240 }, PAGE, App {}, on) }
+}
+
+test "the count goes up and down, and never below zero" {
+    let t = redraw_ui.Tester.new(PAGE, App {})
+    assert t.problems() == ""
+    t.click("button:first-child", on)
+    assert t.text(".count") == "0"
+    t.click(".primary", on)
+    t.press("ctrl+m", on)
+    t.click("button:first-child", on)
+    assert t.text(".count") == "1"
+}

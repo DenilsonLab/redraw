@@ -1,0 +1,324 @@
+namespace redraw_ui
+
+@derive(std.Json, Eq)
+struct Todo { id: i64, text: str, done: bool }
+
+@derive(std.Json)
+struct Demo { draft: str = "", items: Vec<Todo> = [], next: i64 = 1, n: f64 = 5.0, name: str = "", dark: bool = false, size: str = "m", level: i64 = 20, asking: bool = false, log: str = "" }
+
+priv fn on(mut s: Demo, move e: Event, mut c: Ctl) {
+    match e.name {
+        "add" => if s.draft.trim().len() > 0 {
+            s.items.push(Todo { id: s.next, text: s.draft.clone(), done: false })
+            s.next += 1
+            s.draft = ""
+        },
+        "remove" => {
+            let kept: Vec<Todo> = []
+            for t in s.items { if t.id != e.int() { kept.push(t.clone()) } }
+            s.items = move kept
+        }
+        "toggle" => for i in 0..s.items.len() { if s.items[i].id == e.int() { s.items[i].done = !s.items[i].done } },
+        "ask" => s.asking = !s.asking,
+        "quit" => c.quit(),
+        "input" => {}
+        _ => s.log.push("${e.name}:${e.arg}:${e.value};"),
+    }
+}
+
+test "a draft becomes an item, and the field empties" {
+    let page = r#"<form onsubmit="add"><input id="draft" bind="draft"><button id="add" type="submit">Add</button></form>
+      <p id="empty" if="!items.length">Nothing</p><ul><li each="i in items" key="i.id">{i.text}<button class="x" onclick="remove({i.id})">x</button></li></ul>"#
+    let t = Tester.new(page, Demo {})
+    assert t.problems() == "" && t.is_visible("#empty")
+    t.type_in("#draft", "Leche & <pan> {ñ}", on)
+    assert t.state.draft == "Leche & <pan> {ñ}" && t.value("#draft") == "Leche & <pan> {ñ}"
+    t.press("enter", on)
+    assert t.state.items.len() == 1 && t.value("#draft") == "" && !t.is_visible("#empty")
+    assert t.text("li") == "Leche & <pan> {ñ}x"
+    t.type_in("#draft", "b", on)
+    t.click("#add", on)
+    assert t.count("li") == 2
+    t.click(".x", on)
+    assert t.count("li") == 1 && t.text("li") == "bx"
+}
+
+test "a number field keeps what is typed while it isn't a number" {
+    let t = Tester.new("<input id=n type=number bind=n><b>{n}</b>", Demo {})
+    t.type_in("#n", "1.", on)
+    assert t.value("#n") == "1." && t.state.n == 1.0
+    t.type_in("#n", "1.50", on)
+    assert t.value("#n") == "1.50" && t.state.n == 1.5
+    t.type_in("#n", "", on)
+    assert t.value("#n") == "" && t.state.n == 1.5
+    t.type_in("#n", "x-2", on)
+    assert t.state.n == -2.0
+}
+
+test "check boxes, radios, lists and ranges change the state" {
+    let page = r#"<label id="l"><input id="c" type="checkbox" bind="dark"> Dark</label>
+      <input id="s" type="radio" value="s" bind="size"><input id="m" type="radio" value="m" bind="size">
+      <select id="z" bind="size" onchange="picked"><option value="s">Small</option><option value="m">Medium</option></select>
+      <input id="r" type="range" min="0" max="50" step="5" bind="level">"#
+    let t = Tester.new(page, Demo {})
+    assert t.problems() == "" && t.value("#m") == "true" && t.value("#z") == "m"
+    t.click("#l", on)
+    assert t.state.dark && t.value("#c") == "true"
+    t.click("#s", on)
+    assert t.state.size == "s" && t.value("#m") == "false" && t.value("#z") == "s"
+    t.press("right", on)
+    assert t.state.size == "m"
+    t.page.set_focus(t.page.find("#z"), true)
+    t.press("up", on)
+    assert t.state.size == "s" && t.state.log == "picked::s;"
+    t.click("#z", on)
+    t.press("down", on)
+    t.press("enter", on)
+    assert t.state.size == "m"
+    t.click("#r", on)
+    assert t.state.level == 25
+    t.press("right", on)
+    assert t.state.level == 30
+}
+
+test "closing a dialog gives the focus back" {
+    let t = Tester.new(r#"<input id="a" bind="name"><button id="b" onclick="ask" shortcut="ctrl+d">x</button><dialog if="asking" onclose="ask"><button id="yes" onclick="ask">Yes</button></dialog>"#, Demo {})
+    t.click("#a", on)
+    t.press("ctrl+d", on)
+    t.press("enter", on)
+    assert !t.state.asking
+    t.page.text("!")
+    pump(mut t.page, mut t.state, mut t.ctl, on)
+    assert t.state.name.ends_with("!")
+}
+
+test "dialogs keep the focus, and Escape or the backdrop close them" {
+    let page = r#"<button id="b" onclick="ask">x</button><dialog if="asking" onclose="ask"><button id="yes" onclick="quit">Yes</button><button id="no" onclick="ask">No</button></dialog>"#
+    let t = Tester.new(page, Demo {})
+    t.click("#b", on)
+    assert t.state.asking && t.is_visible("#yes")
+    t.press("tab", on)
+    t.press("tab", on)
+    t.press("tab", on)
+    t.press("space", on)
+    assert !t.state.asking
+    t.click("#b", on)
+    t.press("escape", on)
+    assert !t.state.asking
+    t.click("#b", on)
+    t.page.pointer_down(3, 3, 1, false)
+    t.page.pointer_up(3, 3)
+    pump(mut t.page, mut t.state, mut t.ctl, on)
+    assert !t.state.asking && !t.ctl.closing
+    t.click("#b", on)
+    t.click("#yes", on)
+    assert t.ctl.closing
+}
+
+test "editing: words, selection, undo and accents" {
+    let t = Tester.new("<input id=a bind=name onchange=named>", Demo {})
+    t.type_in("#a", "año feliz", on)
+    t.press("ctrl+left", on)
+    t.press("backspace", on)
+    assert t.state.name == "añofeliz"
+    t.press("home", on)
+    t.press("shift+right", on)
+    t.press("shift+right", on)
+    t.press("ctrl+c", on)
+    assert (t.page.copied ?? "") == "añ"
+    t.press("delete", on)
+    assert t.state.name == "ofeliz"
+    t.press("ctrl+z", on)
+    assert t.state.name == "añofeliz"
+    t.press("end", on)
+    t.press("ctrl+backspace", on)
+    assert t.state.name == "" && t.state.log == ""
+    t.page.paste("dos\nlíneas")
+    pump(mut t.page, mut t.state, mut t.ctl, on)
+    t.press("enter", on)
+    assert t.state.name == "dos líneas" && t.state.log == "named::dos líneas;"
+}
+
+test "text areas move by lines" {
+    let t = Tester.new("<textarea id=a bind=name style='width: 100px'></textarea>", Demo {})
+    t.type_in("#a", "ab", on)
+    t.press("enter", on)
+    t.page.text("cdef")
+    t.press("up", on)
+    t.page.text("X")
+    t.press("down", on)
+    t.press("home", on)
+    t.page.text("Y")
+    pump(mut t.page, mut t.state, mut t.ctl, on)
+    assert t.state.name == "abX\nYcdef"
+}
+
+test "shortcuts work, except plain keys while typing" {
+    let t = Tester.new("<input id=a bind=name><button shortcut='ctrl+s' onclick=saved(1)>S</button><button shortcut=delete onclick=gone>D</button>", Demo {})
+    t.type_in("#a", "x", on)
+    t.press("delete", on)
+    t.press("ctrl+s", on)
+    assert t.state.log == "saved:1:;"
+}
+
+test "a disabled button does nothing, and the inner onclick wins" {
+    let t = Tester.new("<div id=d onclick=outer><button id=b onclick=inner>x</button></div><button id=o onclick=never disabled>y</button>", Demo {})
+    t.click("#b", on)
+    t.click("#o", on)
+    assert t.state.log == "inner::;"
+}
+
+test "only what changes is drawn again, and it looks the same as drawing everything" {
+    let page = r#"<style>button:hover { background: #ff0000 } .box { box-shadow: 0 4px 10px #000; border-radius: 9px; border: 2px solid #00ff00 }</style>
+      <h1>Title {next}</h1><div class="box"><p each="i in items">{i.text}</p><button id="b" onclick="x">Press</button></div><p style="opacity: 0.5">End</p>"#
+    let t = Tester.new(page, Demo { items: [Todo { id: 1, text: "one", done: false }] })
+    assert t.page.frame().len() == 1 && t.page.frame().len() == 0
+    let n = t.page.find("#b")
+    let a = t.page.area_of(n)
+    t.page.pointer_move(a.x0 + 2, a.y0 + 2)
+    let small = t.page.frame()
+    let drawn: i64 = 0
+    for s in small { drawn += s.size() }
+    assert drawn > 0 && drawn <= a.size() * 2
+    for step: i64 in 0..6 {
+        t.state.next += step
+        if step % 2 == 0 { t.state.items.push(Todo { id: step, text: "item $step", done: false }) } else { t.state.items.truncate(1) }
+        t.page.update(std.json.encode(t.state))
+        let _ = t.page.frame()
+        let kept = t.page.canvas.px.clone()
+        t.page.whole_frame = true
+        let _ = t.page.frame()
+        assert kept == t.page.canvas.px
+    }
+}
+
+test "wheel scrolls the inner list first, and lists forget nothing" {
+    let page = "<div id=l style='height: 100px; overflow: auto'><p style='height: 500px'>a</p></div><p style='height: 2000px'>b</p>"
+    let t = Tester.new(page, Demo {})
+    let l = t.page.find("#l")
+    t.page.wheel(50, 50, 0.0, 60.0)
+    assert t.page.scroll_of(l).1 == 60.0 && t.page.scroll_of(0).1 == 0.0
+    t.page.wheel(50, 50, 0.0, 5000.0)
+    t.page.settle()
+    assert t.page.scroll_of(l).1 == 400.0
+    t.page.wheel(50, 50, 0.0, 50.0)
+    assert t.page.scroll_of(0).1 == 50.0
+}
+
+test "a list that shrinks takes the focus and the pointer with it" {
+    let page = r#"<button each="i in items" class="x" onclick="remove({i.id})">{i.text}</button>"#
+    let t = Tester.new(page, Demo { items: [Todo { id: 1, text: "a", done: false }, Todo { id: 2, text: "b", done: false }] })
+    t.click(".x", on)
+    t.click(".x", on)
+    assert t.state.items.len() == 0 && t.page.focus == 0
+    t.press("enter", on)
+    t.press("tab", on)
+}
+
+test "a window of one pixel is fine" {
+    let t = Tester.sized("<h1>Hello</h1><input bind=name><dialog><p>x</p></dialog>", Demo {}, Window { w: 1, h: 1 })
+    assert t.page.frame().len() == 1
+    t.page.resize(3, 900)
+    assert t.page.frame().len() == 1
+}
+
+test "PNG files read back as they were written" {
+    let p = Picture { w: 3, h: 2, pixels: [redraw.rgb(1, 2, 3), 0xffffffff, 0xff000000, redraw.rgb(9, 8, 7), redraw.rgb(200, 100, 50), 0xff0000ff] }
+    let bytes = write_png(p)
+    match read_png(bytes) { .Ok(q) => assert q.w == 3 && q.pixels == p.pixels, .Err(e) => assert e == "" }
+    for cut in 0..bytes.len() { assert read_png(bytes.view_of()[0..cut].to_vec()) is .Err(_) || cut >= bytes.len() - 16 }
+}
+
+test "on-or-off attributes take conditions" {
+    let t = Tester.new("<input id=a bind=name><button id=b disabled=\"{name == ''}\" onclick=go>x</button><dialog open=\"{name == 'z' || next > 5}\"><p id=d>hi</p></dialog>", Demo {})
+    assert t.problems() == "" && !t.is_visible("#d")
+    t.click("#b", on)
+    assert t.state.log == ""
+    t.type_in("#a", "z", on)
+    assert t.is_visible("#d")
+    t.type_in("#a", "y", on)
+    t.click("#b", on)
+    assert t.state.log == "go::;" && !t.is_visible("#d")
+}
+
+test "the CSS of the program wins over the theme, and rows place inline elements" {
+    let t = Tester.new("<style>button { color: #ff0000 } .r { display: flex; justify-content: space-between } i { text-transform: uppercase }</style><div class=r><b>a</b><span id=s>right</span></div><button class=plain>x</button><i>ñu groß</i>", Demo {})
+    let n = t.page.find("#s")
+    assert t.page.area_of(n).x0 > 400
+    assert t.page.doc.look(t.page.find("button")).color == redraw.rgb(255, 0, 0)
+    assert t.text("i") == "ÑU GROSS"
+}
+
+test "accents, dead keys and the number pad" {
+    // Code 10 has "a", 11 the acute accent, 12 "q" and "@" with AltGr, 13 the number pad.
+    let k = Keyboard { first: 10, per: 6, syms: [0x61, 0x41, 0, 0, 0, 0, 0xfe51, 0xfe57, 0, 0, 0, 0, 0x71, 0x51, 0, 0, 0x40, 0, 0xff95, 0xffb7, 0, 0, 0, 0] }
+    assert k.press(11, 0) is .Nothing && k.press(10, 0) is .Text("á")
+    assert k.press(11, 1) is .Nothing && k.press(10, 1) is .Text("Ä")
+    assert k.press(11, 0) is .Nothing && k.press(12, 0) is .Text("´q")
+    assert k.press(12, 0x80) is .Text("@") && k.press(10, 2) is .Text("A")
+    assert k.press(13, 0x10) is .Text("7") && k.press(13, 0) is .Special { key: .Home, .. }
+    assert k.press(10, 4) is .Special { key: .Letter('a'), .. }
+}
+
+test "a change is drawn even if something asked where things are before the frame" {
+    let t = Tester.new("<p>{next}</p>", Demo {})
+    assert t.redraw() > 0 && t.redraw() == 0
+    t.state.next = 2
+    t.page.update(std.json.encode(t.state))
+    t.page.settle()
+    assert t.redraw() > 0
+}
+
+test "repeated keys are a mistake, but the page still works" {
+    let t = Tester.new("<input each='i in items' key='i.id' bind='i.text'>", Demo { items: [Todo { id: 1, text: "", done: false }, Todo { id: 1, text: "long text", done: false }] })
+    assert t.problems() == "1:1: Two items of \"items\" have the key \"1\". Each needs its own.\n"
+    t.type_in("input:nth-child(2)", "b", on)
+    assert t.state.items[0].text == "" && t.state.items[1].text == "b"
+}
+
+priv fn on_noting(mut s: Demo, move e: Event, mut c: Ctl) { s.log = "${e.value} ${s.log.len()}" }
+
+test "a number field keeps what is typed when the program changes something else" {
+    let t = Tester.new("<input id=n type=number bind=n><b>{log}</b>", Demo {})
+    t.type_in("#n", "", on_noting)
+    assert t.value("#n") == ""
+    t.type_in("#n", "3", on_noting)
+    assert t.value("#n") == "3" && t.state.n == 3.0
+    t.type_in("#n", "2.50", on_noting)
+    assert t.value("#n") == "2.50" && t.state.n == 2.5
+    let w = Tester.new("<input id=n type=number bind=level><b>{log}</b>", Demo {})
+    w.type_in("#n", "2.5", on_noting)
+    assert w.value("#n") == "2.5"
+}
+
+test "choosing an option by its text, its value or its first letter" {
+    let page = "<select id=s bind=size onchange=chose><option value=s>Small</option><option value=m>Medium</option><option value=l>Large</option></select>"
+    let t = Tester.new(page, Demo {})
+    assert t.problems() == ""
+    t.choose("#s", "Large", on)
+    assert t.state.size == "l" && t.state.log == "chose::l;"
+    t.choose("#s", "s", on)
+    assert t.state.size == "s"
+    t.click("#s", on)
+    t.page.text("l")
+    t.press("enter", on)
+    assert t.state.size == "l"
+}
+
+test "text-align works in fields, and a click still finds its place" {
+    let t = Tester.new("<style>input { text-align: right; width: 200px; padding: 0; border: none }</style><input id=n bind=name>", Demo { name: "abcd" })
+    t.page.settle()
+    let n = t.page.find("#n")
+    let a = t.page.area_of(n)
+    let w = t.page.doc.fonts.text_width(0, "abcd", t.page.doc.look(n).size, 0.0).to_i64()
+    assert t.page.place_in_text(n, a.x0 + 5, a.y0 + 5) == 0
+    assert t.page.place_in_text(n, a.x1 - w / 2 - 1, a.y0 + 5) == 2
+}
+
+test "the page may write its body, and turn it dark" {
+    let t = Tester.new("<body class:dark='dark'><h1>Hi</h1></body>", Demo { dark: true })
+    assert t.problems() == "" && t.count("body.dark") == 1 && t.count("body") == 1
+    // Its background covers the whole window.
+    let _ = t.page.frame()
+    assert t.page.canvas.px[t.page.canvas.px.len() - 1] == redraw.rgb(0x15, 0x18, 0x1e)
+}

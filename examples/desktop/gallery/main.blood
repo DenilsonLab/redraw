@@ -1,0 +1,441 @@
+/// Every control of Redraw UI, and components made with them. `ui/COMPONENTS.md` explains each one,
+/// and a test here checks that both say the same.
+namespace gallery
+
+@derive(std.Json)
+struct Day { n: i64, on: bool }
+
+@derive(std.Json)
+struct Part { name: str, value: i64, size: i64 }
+
+@derive(std.Json)
+struct Question { id: i64, title: str, text: str, open: bool }
+
+@derive(std.Json)
+struct App {
+    dark: bool = false
+    tab: str = "controls"
+
+    name: str = "Ana"
+    password: str = "secret"
+    age: i64 = 30
+    notes: str = "Several lines\nof text"
+    size: str = "m"
+    fruit: str = "apple"
+    fruits: Vec<str> = ["apple", "pear", "plum"]
+    level: i64 = 60
+    agree: bool = true
+    clicks: i64 = 0
+
+    menu: bool = false
+    asking: bool = false
+    notice: str = ""
+    notice_left: i64 = 0
+    wifi: bool = true
+    view: str = "week"
+    mail: str = "ana@example"
+    mail_error: str = ""
+    questions: Vec<Question> = []
+    parts: Vec<Part> = []
+    page: i64 = 2
+    pages: i64 = 5
+    count: i64 = 1
+
+    date: str = ""
+    picking: bool = false
+    year: i64 = 2026
+    month: i64 = 3
+    day: i64 = 14
+    month_name: str = ""
+    blanks: Vec<i64> = []
+    days: Vec<Day> = []
+}
+
+const PAGE: str = r#"
+<style>
+  body { height: 100vh; margin: 0; display: flex; flex-direction: column; }
+  .page { flex: 1; min-height: 0; overflow: auto; padding: 20px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .box { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+  .box h2 { margin: 0; font-size: 12px; color: var(--muted); text-transform: uppercase; }
+  .line { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+
+  .tabs { display: flex; gap: 4px; padding: 0 16px; border-bottom: 1px solid var(--line); }
+  .tab { border-radius: 0; padding: 12px; color: var(--muted); border-bottom: 2px solid transparent; }
+  .tab.on { color: var(--text); border-bottom: 2px solid var(--accent); }
+
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+
+  .badge { padding: 2px 8px; border-radius: 10px; font-size: 12px; background: var(--hover); color: var(--muted); }
+  .badge.good { background: #16a34a26; color: #16a34a; }
+  .badge.bad { background: #dc262626; color: var(--danger); }
+
+  .menu { position: relative; }
+  .away { position: fixed; inset: 0; z-index: 10; }
+  .menu .list { position: absolute; top: 100%; left: 0; z-index: 11; width: 160px; margin-top: 4px; padding: 4px; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px var(--shade); }
+  .menu .list button { text-align: left; }
+
+  .notice { position: fixed; left: 20px; bottom: 20px; z-index: 20; padding: 10px 16px; border-radius: 8px; background: var(--text); color: var(--bg); }
+
+  .switch { display: flex; align-items: center; gap: 10px; }
+  .track { width: 36px; height: 20px; padding: 2px; border: none; border-radius: 10px; background: var(--muted); display: flex; justify-content: flex-start; cursor: pointer; }
+  .track.on { background: var(--accent); justify-content: flex-end; }
+  .track span { width: 16px; height: 16px; border-radius: 8px; background: #ffffff; }
+
+  .choice { display: flex; padding: 3px; gap: 2px; border-radius: 8px; background: var(--hover); }
+  .choice button { flex: 1; padding: 4px 12px; }
+  .choice .on { background: var(--surface); box-shadow: 0 1px 3px var(--shade); }
+
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field input { width: 100%; }
+  .field .wrong { border-color: var(--danger); }
+  .field small { color: var(--danger); }
+
+  .fold { border-bottom: 1px solid var(--line); }
+  .fold button { display: flex; width: 100%; justify-content: space-between; padding: 8px 0; }
+  .fold p { margin: 0 0 10px; color: var(--muted); }
+
+  .chart { display: grid; grid-template-columns: 60px 1fr 30px; gap: 10px; align-items: center; }
+  .bar { height: 10px; border-radius: 5px; background: var(--accent); }
+
+  .pages { display: flex; gap: 8px; align-items: center; }
+
+  .date { position: relative; }
+  .month { position: absolute; top: 100%; left: 0; z-index: 11; width: 252px; margin-top: 4px; padding: 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 6px 20px var(--shade); }
+  .month header { display: flex; align-items: center; }
+  .month header b { flex: 1; text-align: center; }
+  .grid { display: grid; grid-template-columns: repeat(7, 1fr); text-align: center; }
+  .grid small { color: var(--muted); }
+  .grid button { padding: 5px 0; }
+  .grid .on { background: var(--accent); color: var(--on-accent); }
+</style>
+
+<body class:dark="dark">
+<div class="tabs">
+  <button class="plain tab" class:on="tab == 'controls'" onclick="tab(controls)">Controls</button>
+  <button class="plain tab" class:on="tab == 'components'" onclick="tab(components)">Components</button>
+</div>
+
+<div class="page" id="controls" if="tab == 'controls'">
+  <div class="box">
+    <h2>Buttons</h2>
+    <div class="line">
+      <button onclick="click">Normal</button>
+      <button class="primary" onclick="click">Primary</button>
+    </div>
+    <div class="line">
+      <button class="danger" onclick="click">Danger</button>
+      <button class="plain" onclick="click">Plain</button>
+      <button disabled>Disabled</button>
+    </div>
+    <small>Clicked {clicks} times</small>
+    <h2>Text</h2>
+    <p><b>Bold</b>, <i>italic</i>, <u>underlined</u>, <s>crossed out</s>, <code>code</code>, <kbd>Ctrl</kbd> and <a onclick="click">a link</a>.</p>
+    <ul><li>First</li><li>Second</li></ul>
+  </div>
+  <div class="box">
+    <h2>Fields</h2>
+    <input bind="name" placeholder="Name">
+    <input type="password" bind="password">
+    <input type="number" bind="age" min="0" max="120">
+    <textarea bind="notes" rows="3"></textarea>
+    <select bind="fruit"><option each="f in fruits" value="{f}">{f}</option></select>
+    <input value="Disabled" disabled>
+  </div>
+  <div class="box">
+    <h2>Choices</h2>
+    <label><input type="checkbox" bind="agree"> I agree</label>
+    <div class="line">
+      <label><input type="radio" value="s" bind="size"> Small</label>
+      <label><input type="radio" value="m" bind="size"> Medium</label>
+      <label><input type="radio" value="l" bind="size"> Large</label>
+    </div>
+    <h2>Amounts</h2>
+    <input type="range" min="0" max="100" bind="level">
+    <progress value="{level}" max="100"></progress>
+    <h2>Table</h2>
+    <table>
+      <tr><th>Name</th><th>Amount</th></tr>
+      <tr each="p in parts"><td>{p.name}</td><td>{p.value}</td></tr>
+    </table>
+  </div>
+</div>
+
+<div class="page" id="components" if="tab == 'components'">
+  <div class="box">
+    <h2>Menu</h2>
+    <div class="menu">
+      <button onclick="menu">Actions</button>
+      <div class="away" if="menu" onclick="menu" shortcut="escape"></div>
+      <div class="list" if="menu">
+        <button class="plain" onclick="menu_item(copy)">Copy</button>
+        <button class="plain" onclick="menu_item(rename)">Rename</button>
+        <button class="plain danger" onclick="menu_item(delete)">Delete</button>
+      </div>
+    </div>
+    <h2>Question</h2>
+    <div><button class="danger" onclick="ask">Delete all</button></div>
+    <dialog if="asking" onclose="cancel">
+      <h3>Delete everything?</h3>
+      <p>This can't be undone.</p>
+      <div class="line">
+        <button onclick="cancel" autofocus>Cancel</button>
+        <button class="danger" onclick="delete">Delete</button>
+      </div>
+    </dialog>
+    <h2>Card and badges</h2>
+    <div class="card">
+      <h3>Order 1024</h3>
+      <div class="line"><span class="badge good">Paid</span><span class="badge bad">Late</span><span class="badge">2 items</span></div>
+    </div>
+    <h2>Amount</h2>
+    <div class="line">
+      <button onclick="add(-1)" disabled="{count == 0}">-</button><b>{count}</b><button onclick="add(1)">+</button>
+    </div>
+  </div>
+
+  <div class="box">
+    <h2>Switches</h2>
+    <div class="switch">
+      <button class="track" class:on="wifi" onclick="wifi" title="Wi-Fi"><span></span></button>
+      <span>Wi-Fi</span>
+    </div>
+    <div class="switch">
+      <button class="track" class:on="dark" onclick="dark" title="Dark theme"><span></span></button>
+      <span>Dark theme</span>
+    </div>
+    <h2>One of a few</h2>
+    <div class="choice">
+      <button class="plain" class:on="view == 'day'" onclick="view(day)">Day</button>
+      <button class="plain" class:on="view == 'week'" onclick="view(week)">Week</button>
+      <button class="plain" class:on="view == 'year'" onclick="view(year)">Year</button>
+    </div>
+    <h2>Field with a mistake</h2>
+    <form class="field" onsubmit="send">
+      <label for="mail">Mail</label>
+      <input id="mail" bind="mail" class:wrong="mail_error">
+      <small if="mail_error">{mail_error}</small>
+      <button type="submit">Send</button>
+    </form>
+    <h2>Chart</h2>
+    <div class="chart" each="p in parts">
+      <span>{p.name}</span><div><div class="bar" style="width: {p.size}%"></div></div><small>{p.value}</small>
+    </div>
+  </div>
+
+  <div class="box">
+    <h2>Folds</h2>
+    <div>
+      <div class="fold" each="q in questions" key="q.id">
+        <button class="plain" onclick="fold({q.id})"><span>{q.title}</span><span if="q.open">-</span><span if="!q.open">+</span></button>
+        <p if="q.open">{q.text}</p>
+      </div>
+    </div>
+    <h2>Pages</h2>
+    <div class="pages">
+      <button onclick="page(-1)" disabled="{page == 1}">Back</button>
+      <span>{page} of {pages}</span>
+      <button onclick="page(1)" disabled="{page == pages}">Next</button>
+    </div>
+    <h2>Date</h2>
+    <div class="date">
+      <button onclick="pick">{date}</button>
+      <div class="away" if="picking" onclick="pick" shortcut="escape"></div>
+      <div class="month" if="picking">
+        <header>
+          <button class="plain" onclick="month(-1)">&lt;</button><b>{month_name} {year}</b><button class="plain" onclick="month(1)">&gt;</button>
+        </header>
+        <div class="grid">
+          <small>Mo</small><small>Tu</small><small>We</small><small>Th</small><small>Fr</small><small>Sa</small><small>Su</small>
+          <span each="b in blanks"></span>
+          <button class="plain" each="d in days" class:on="d.on" onclick="day({d.n})">{d.n}</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="notice" if="notice">{notice}</div>
+</body>
+"#
+
+const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+fn month_days(year: i64, month: i64) -> i64 {
+    match month {
+        2 => if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) { 29 } else { 28 },
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// The day of the week of the first of a month: 0 is Monday.
+fn first_weekday(year: i64, month: i64) -> i64 {
+    let days = (year - 1) * 365 + (year - 1) / 4 - (year - 1) / 100 + (year - 1) / 400
+    for m in 1..month { days += month_days(year, m) }
+    days % 7
+}
+
+/// Works out what the calendar shows. Call it after changing the year, the month or the day.
+fn App.calendar(mut a: App) {
+    a.month_name = MONTHS[(a.month - 1).to_u64()].clone()
+    a.day = std.num.min(a.day, month_days(a.year, a.month))
+    a.date = "${a.day} ${a.month_name} ${a.year}"
+    a.blanks = [i for i in 0..first_weekday(a.year, a.month)]
+    a.days = [Day { n, on: n == a.day } for n in 1..month_days(a.year, a.month) + 1]
+}
+
+fn App.say(mut a: App, text: str) {
+    a.notice = text.clone()
+    // Ticks of 500 ms: three seconds.
+    a.notice_left = 6
+}
+
+fn on(mut a: App, move e: redraw_ui.Event, mut _c: redraw_ui.Ctl) {
+    match e.name {
+        "tab" => a.tab = e.arg.clone(),
+        "click" => a.clicks += 1,
+        "menu" => a.menu = !a.menu,
+        "menu_item" => {
+            a.menu = false
+            a.say("Chose ${e.arg}")
+        }
+        "ask" => a.asking = true,
+        "cancel" => a.asking = false,
+        "delete" => {
+            a.asking = false
+            a.say("Deleted")
+        }
+        "tick" => if a.notice_left > 0 {
+            a.notice_left -= 1
+            if a.notice_left == 0 { a.notice = "" }
+        },
+        "add" => a.count += e.int(),
+        "wifi" => a.wifi = !a.wifi,
+        "dark" => a.dark = !a.dark,
+        "view" => a.view = e.arg.clone(),
+        "send" => {
+            a.mail_error = if a.mail.contains("@") && a.mail.contains(".") { "" } else { "Write a full address, like ana@example.com." }
+            if a.mail_error == "" { a.say("Sent") }
+        }
+        "fold" => for q in mut a.questions { if q.id == e.int() { q.open = !q.open } },
+        "page" => a.page += e.int(),
+        "pick" => a.picking = !a.picking,
+        "month" => {
+            let month = a.year * 12 + a.month - 1 + e.int()
+            a.year = month / 12
+            a.month = month % 12 + 1
+            a.calendar()
+        }
+        "day" => {
+            a.day = e.int()
+            a.picking = false
+            a.calendar()
+        }
+        _ => {}
+    }
+}
+
+fn sample() -> App {
+    let a = App {
+        questions: [Question { id: 1, title: "Is it fast?", text: "It draws only what changes.", open: true }, Question { id: 2, title: "Does it need a browser?", text: "No.", open: false }]
+        parts: [Part { name: "Food", value: 120, size: 100 }, Part { name: "Rent", value: 90, size: 75 }, Part { name: "Fun", value: 30, size: 25 }]
+    }
+    a.calendar()
+    a
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, redraw_ui.Desktop } {
+        let start = sample()
+        // REDRAW_GALLERY=components starts on the other tab, to take pictures of it.
+        start.tab = std.sys.Env.var("REDRAW_GALLERY") ?? "controls"
+        redraw_ui.run(redraw_ui.Window { title: "Gallery", w: 900, h: 620, tick_ms: 500 }, PAGE, start, on)
+    }
+}
+
+test "the page has no mistakes on either tab" {
+    let t = redraw_ui.Tester.new(PAGE, sample())
+    assert t.problems() == ""
+    t.click(".tab:nth-child(2)", on)
+    assert t.problems() == "" && t.is_visible("#components")
+}
+
+priv fn components() -> redraw_ui.Tester<App> {
+    let a = sample()
+    a.tab = "components"
+    redraw_ui.Tester.new(PAGE, a)
+}
+
+test "the menu opens, chooses and closes with a click outside" {
+    let t = components()
+    t.click(".menu button", on)
+    t.click(".menu .list button:nth-child(2)", on)
+    assert t.count(".menu .list") == 0 && t.text(".notice") == "Chose rename"
+    t.click(".menu button", on)
+    t.click(".menu .away", on)
+    assert t.count(".menu .list") == 0
+    t.click(".menu button", on)
+    t.press("escape", on)
+    assert t.count(".menu .list") == 0
+}
+
+test "the notice goes away" {
+    let t = components()
+    t.state.say("Hello")
+    for _i in 0..5 { t.send("tick", on) }
+    assert t.text(".notice") == "Hello"
+    t.send("tick", on)
+    assert t.count(".notice") == 0
+}
+
+test "the question" {
+    let t = components()
+    t.send("ask", on)
+    t.press("escape", on)
+    assert t.count("dialog") == 0 && t.state.notice == ""
+    t.send("ask", on)
+    t.click("dialog .danger", on)
+    assert t.count("dialog") == 0 && t.state.notice == "Deleted"
+}
+
+test "the field explains its mistake" {
+    let t = components()
+    t.click(".field button", on)
+    assert t.text(".field small").contains("full address")
+    t.type_in("#mail", "ana@example.com", on)
+    t.press("enter", on)
+    assert t.count(".field small") == 0 && t.state.notice == "Sent"
+}
+
+test "the calendar" {
+    assert first_weekday(2026, 3) == 6 && first_weekday(2024, 1) == 0 && first_weekday(2000, 2) == 1
+    assert month_days(2024, 2) == 29 && month_days(1900, 2) == 28 && month_days(2000, 2) == 29
+    let t = components()
+    t.click(".date button", on)
+    assert t.count(".grid button") == 31 && t.count(".grid span") == 6
+    t.state.day = 31
+    t.click(".month header button:last-child", on)
+    assert t.text(".month b") == "April 2026" && t.state.day == 30
+    t.click(".grid button:last-child", on)
+    assert t.state.date == "30 April 2026" && t.count(".month") == 0
+    t.state.month = 1
+    t.send("month", on)
+    assert t.state.year == 2026
+}
+
+test "COMPONENTS.md says the same as this program" {
+    provide { std.sys.SystemFs } {
+        let own: Set<str> = Set.new()
+        for line in std.sys.Fs.read_text("examples/desktop/gallery/main.blood")?.split("\n") { own.insert(line.trim().clone()) }
+        let code = false
+        let seen: u64 = 0
+        for line in std.sys.Fs.read_text("ui/COMPONENTS.md")?.split("\n") {
+            if line.starts_with("```") { code = !code; continue }
+            let l = line.trim()
+            if !code || l == "" || l.starts_with("// No ") { continue }
+            seen += 1
+            if !own.contains(l) { std.test.fail_msg("Not in the gallery: $l") }
+        }
+        assert seen > 150
+    }
+}

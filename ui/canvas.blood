@@ -1,0 +1,294 @@
+/// Draws smooth shapes, shadows, letters and pictures inside a clip area.
+namespace redraw_ui
+
+/// From (x0, y0) up to, but not including, (x1, y1).
+@derive(Copy, Eq, Show)
+struct Area { x0: i64 = 0, y0: i64 = 0, x1: i64 = 0, y1: i64 = 0 }
+
+fn Area.is_empty(a: Area) -> bool { a.x1 <= a.x0 || a.y1 <= a.y0 }
+
+fn Area.meet(a: Area, b: Area) -> Area {
+    Area { x0: std.num.max(a.x0, b.x0), y0: std.num.max(a.y0, b.y0), x1: std.num.min(a.x1, b.x1), y1: std.num.min(a.y1, b.y1) }
+}
+
+/// The smallest area that contains both.
+fn Area.join(a: Area, b: Area) -> Area {
+    if a.is_empty() { return b }
+    if b.is_empty() { return a }
+    Area { x0: std.num.min(a.x0, b.x0), y0: std.num.min(a.y0, b.y0), x1: std.num.max(a.x1, b.x1), y1: std.num.max(a.y1, b.y1) }
+}
+
+fn Area.size(a: Area) -> i64 { if a.is_empty() { 0 } else { (a.x1 - a.x0) * (a.y1 - a.y0) } }
+
+fn Area.has(a: Area, x: i64, y: i64) -> bool { x >= a.x0 && x < a.x1 && y >= a.y0 && y < a.y1 }
+
+/// A box snapped to whole pixels, so edges are always sharp.
+fn Area.snap(x: f32, y: f32, w: f32, h: f32) -> Area {
+    Area { x0: whole(x), y0: whole(y), x1: whole(x + w), y1: whole(y + h) }
+}
+
+@inline priv fn whole(v: f32) -> i64 { std.f32.round(std.f32.clamp(v, -1000000.0, 1000000.0)).to_i64() }
+
+struct Canvas { size: redraw.Size, px: Vec<u32> }
+
+fn Canvas.new(w: i64, h: i64) -> Canvas {
+    Canvas { size: redraw.Size { w, h }, px: Vec.filled((w * h).to_u64(), 0xffffffffu32) }
+}
+
+fn Canvas.all(c: Canvas) -> Area { Area { x1: c.size.w, y1: c.size.h } }
+
+/// Puts a color over a pixel, with a coverage from 0 to 255.
+@inline priv fn over(old: u32, color: u32, cover: u32) -> u32 {
+    let a = (color >> 24) * cover
+    if a >= 65025 - 254 { return color | 0xff000000 }
+    // From 0 to 256.
+    let k = (a + 127) / 254
+    let rest = 256 - k
+    let rb = (((color & 0xff00ff) * k + (old & 0xff00ff) * rest) >> 8) & 0xff00ff
+    let g = (((color & 0xff00) * k + (old & 0xff00) * rest) >> 8) & 0xff00
+    0xff000000 | rb | g
+}
+
+fn Canvas.fill(mut c: Canvas, clip: Area, a: Area, color: u32) {
+    let r = a.meet(clip)
+    if r.is_empty() || (color >> 24) == 0 { return }
+    redraw.rect(mut c.px, c.size, r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0, color)
+}
+
+/// Radii that fit in the box: top left, top right, bottom right, bottom left.
+priv fn fit_radii(r: [f32; 4], w: f32, h: f32) -> [f32; 4] {
+    let k: f32 = 1.0
+    let sides: [(f32, f32); 4] = [(r[0] + r[1], w), (r[1] + r[2], h), (r[2] + r[3], w), (r[3] + r[0], h)]
+    for s in sides { if s.0 > s.1 && s.0 > 0.0 { k = std.num.min(k, std.num.max(s.1, 0.0f32) / s.0) } }
+    [r[0] * k, r[1] * k, r[2] * k, r[3] * k]
+}
+
+/// How much of a pixel is inside an ellipse of radii rx and ry, given the distance to its center.
+@inline priv fn inside_corner(dx: f32, dy: f32, rx: f32, ry: f32) -> f32 {
+    if rx <= 0.0 || ry <= 0.0 { return 0.0 }
+    let x = dx / rx
+    let y = dy / ry
+    let far = std.f32.sqrt(x * x + y * y)
+    if far <= 0.0 { return 1.0 }
+    // The distance to the edge along this direction, in pixels.
+    let len = std.f32.sqrt(dx * dx + dy * dy)
+    std.f32.clamp((1.0 - far) * len / far + 0.5, 0.0, 1.0)
+}
+
+/// Fills a box with round corners.
+fn Canvas.round(mut c: Canvas, clip: Area, a: Area, radii: [f32; 4], color: u32) {
+    let none: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    if a.is_empty() || (color >> 24) == 0 { return }
+    let r = fit_radii(radii, (a.x1 - a.x0).to_f32(), (a.y1 - a.y0).to_f32())
+    if r[0] + r[1] + r[2] + r[3] <= 0.5 { c.fill(clip, a, color); return }
+    c.corners(clip, a, r, none, [color, color, color, color], false)
+    let top = a.y0 + std.f32.ceil(std.num.max(r[0], r[1])).to_i64()
+    let bottom = a.y1 - std.f32.ceil(std.num.max(r[2], r[3])).to_i64()
+    c.fill(clip, Area { y0: top, y1: bottom, ..a }, color)
+    c.fill(clip, Area { x0: a.x0 + std.f32.ceil(r[0]).to_i64(), x1: a.x1 - std.f32.ceil(r[1]).to_i64(), y0: a.y0, y1: top }, color)
+    c.fill(clip, Area { x0: a.x0 + std.f32.ceil(r[3]).to_i64(), x1: a.x1 - std.f32.ceil(r[2]).to_i64(), y0: bottom, y1: a.y1 }, color)
+}
+
+/// Draws the four corners of a box, up to the tallest corner on each end. As a ring, it only
+/// draws what is within the border widths `b`.
+priv fn Canvas.corners(mut c: Canvas, clip: Area, a: Area, r: [f32; 4], b: [f32; 4], colors: [u32; 4], ring: bool) {
+    let ends: [i64; 2] = [std.f32.ceil(std.num.max(r[0], r[1])).to_i64(), std.f32.ceil(std.num.max(r[2], r[3])).to_i64()]
+    for i: u64 in 0..4 {
+        let left = i == 0 || i == 3
+        let top = i < 2
+        let radius = r[i]
+        let wide = std.f32.ceil(radius).to_i64()
+        let tall = if top { ends[0] } else { ends[1] }
+        let zone = Area {
+            x0: if left { a.x0 } else { a.x1 - wide }, x1: if left { a.x0 + wide } else { a.x1 },
+            y0: if top { a.y0 } else { a.y1 - tall }, y1: if top { a.y0 + tall } else { a.y1 },
+        }
+        let v = zone.meet(clip)
+        if v.is_empty() { continue }
+        let bx = if left { b[3] } else { b[1] }
+        let by = if top { b[0] } else { b[2] }
+        let color_x = if left { colors[3] } else { colors[1] }
+        let color_y = if top { colors[0] } else { colors[2] }
+        for y in v.y0..v.y1 {
+            let from_y = (if top { y - a.y0 } else { a.y1 - 1 - y }).to_f32() + 0.5
+            let line = y * c.size.w
+            for x in v.x0..v.x1 {
+                let from_x = (if left { x - a.x0 } else { a.x1 - 1 - x }).to_f32() + 0.5
+                let dx = radius - from_x
+                let dy = radius - from_y
+                let cover: f32 = if dy <= 0.0 || dx <= 0.0 { 1.0 } else { inside_corner(dx, dy, radius, radius) }
+                let color = color_y
+                if ring {
+                    let ix = radius - bx
+                    let iy = radius - by
+                    let hole: f32 = if from_x < bx || from_y < by { 0.0 } else if dx <= 0.0 || dy <= 0.0 || ix <= 0.0 || iy <= 0.0 { 1.0 } else { inside_corner(dx, dy, ix, iy) }
+                    cover *= 1.0 - hole
+                    // The corner is split between its two sides by their widths.
+                    if from_y * bx > from_x * by { color = color_x }
+                }
+                let k = (cover * 255.0 + 0.5).to_u32()
+                if k > 0 {
+                    let at = (line + x).to_u64()
+                    c.px[at] = over(c.px[at], color, k)
+                }
+            }
+        }
+    }
+}
+
+/// Draws a border of widths `b` inside the box. Sides go top, right, bottom, left.
+fn Canvas.border(mut c: Canvas, clip: Area, a: Area, radii: [f32; 4], b: [f32; 4], colors: [u32; 4]) {
+    if a.is_empty() { return }
+    let r = fit_radii(radii, (a.x1 - a.x0).to_f32(), (a.y1 - a.y0).to_f32())
+    let t = b[0].to_i64()
+    let right = b[1].to_i64()
+    let bottom = b[2].to_i64()
+    let left = b[3].to_i64()
+    if r[0] + r[1] + r[2] + r[3] <= 0.5 {
+        c.fill(clip, Area { y1: a.y0 + t, ..a }, colors[0])
+        c.fill(clip, Area { y0: a.y1 - bottom, ..a }, colors[2])
+        c.fill(clip, Area { y0: a.y0 + t, y1: a.y1 - bottom, x1: a.x0 + left, ..a }, colors[3])
+        c.fill(clip, Area { y0: a.y0 + t, y1: a.y1 - bottom, x0: a.x1 - right, ..a }, colors[1])
+        return
+    }
+    c.corners(clip, a, r, b, colors, true)
+    let up = std.f32.ceil(std.num.max(r[0], r[1])).to_i64()
+    let down = std.f32.ceil(std.num.max(r[2], r[3])).to_i64()
+    c.fill(clip, Area { x0: a.x0 + std.f32.ceil(r[0]).to_i64(), x1: a.x1 - std.f32.ceil(r[1]).to_i64(), y0: a.y0, y1: a.y0 + t }, colors[0])
+    c.fill(clip, Area { x0: a.x0 + std.f32.ceil(r[3]).to_i64(), x1: a.x1 - std.f32.ceil(r[2]).to_i64(), y0: a.y1 - bottom, y1: a.y1 }, colors[2])
+    c.fill(clip, Area { x0: a.x0, x1: a.x0 + left, y0: a.y0 + up, y1: a.y1 - down }, colors[3])
+    c.fill(clip, Area { x0: a.x1 - right, x1: a.x1, y0: a.y0 + up, y1: a.y1 - down }, colors[1])
+}
+
+/// Draws the blurred shadow of a box with round corners.
+fn Canvas.shadow(mut c: Canvas, clip: Area, a: Area, radius: f32, blur: f32, color: u32) {
+    if a.is_empty() || (color >> 24) == 0 { return }
+    if blur < 1.0 { c.round(clip, a, [radius, radius, radius, radius], color); return }
+    let half_w = (a.x1 - a.x0).to_f32() / 2.0
+    let half_h = (a.y1 - a.y0).to_f32() / 2.0
+    let r = std.num.min(radius + blur * 0.5, std.num.min(half_w, half_h))
+    let out = std.f32.ceil(blur).to_i64()
+    let v = Area { x0: a.x0 - out, y0: a.y0 - out, x1: a.x1 + out, y1: a.y1 + out }.meet(clip)
+    if v.is_empty() { return }
+    // Only the ends of each row change from pixel to pixel.
+    let zone = std.num.min(std.f32.ceil(r + blur).to_i64(), (a.x1 - a.x0) / 2)
+    let middle_from = std.num.max(a.x0 + zone, v.x0)
+    let middle_to = std.num.min(a.x1 - zone, v.x1)
+    let cx = a.x0.to_f32() + half_w
+    let cy = a.y0.to_f32() + half_h
+    for y in v.y0..v.y1 {
+        let qy = std.f32.abs(y.to_f32() + 0.5 - cy) - half_h + r
+        let line = y * c.size.w
+        let x = v.x0
+        while x < v.x1 {
+            if x >= middle_from && x < middle_to {
+                let k = shade(qy - r, blur)
+                let soft = (color & 0xffffff) | (((color >> 24) * k / 255) << 24)
+                c.fill(clip, Area { x0: x, x1: middle_to, y0: y, y1: y + 1 }, soft)
+                x = middle_to
+                continue
+            }
+            let qx = std.f32.abs(x.to_f32() + 0.5 - cx) - half_w + r
+            let ox = std.num.max(qx, 0.0f32)
+            let oy = std.num.max(qy, 0.0f32)
+            let far = std.f32.sqrt(ox * ox + oy * oy) + std.num.min(std.num.max(qx, qy), 0.0f32) - r
+            let k = shade(far, blur)
+            if k > 0 {
+                let at = (line + x).to_u64()
+                c.px[at] = over(c.px[at], color, k)
+            }
+            x += 1
+        }
+    }
+}
+
+/// How dark a shadow is at some distance from its edge.
+@inline priv fn shade(far: f32, blur: f32) -> u32 {
+    let t = std.f32.clamp(0.5 - far / (2.0 * blur), 0.0, 1.0)
+    (t * t * (3.0 - 2.0 * t) * 255.0).to_u32()
+}
+
+/// Writes text with its baseline at `y`.
+fn Canvas.text(mut c: Canvas, mut fonts: Fonts, clip: Area, x: f32, y: f32, text: str, pen: Pen) {
+    let at = x
+    let base = whole(y)
+    for ch in text.chars() {
+        let wide = fonts.advance(pen.face, ch, pen.size) + pen.letter
+        if at > clip.x1.to_f32() { return }
+        if ch > ' ' && at + wide + pen.size > clip.x0.to_f32() {
+            let left = std.f32.floor(at)
+            let g = fonts.glyph(pen.face, ch, pen.size, pen.italic, ((at - left) * 4.0).to_u32())
+            let gx = left.to_i64() + g.x
+            let gy = base + g.y
+            let v = Area { x0: gx, y0: gy, x1: gx + g.w, y1: gy + g.h }.meet(clip)
+            for row in v.y0..std.num.max(v.y1, v.y0) {
+                let ink = g.from.to_i64() + (row - gy) * g.w - gx
+                let line = row * c.size.w
+                for col in v.x0..std.num.max(v.x1, v.x0) {
+                    let k = fonts.ink[(ink + col).to_u64()]
+                    if k > 0 {
+                        let p = (line + col).to_u64()
+                        c.px[p] = over(c.px[p], pen.color, k.to_u32())
+                    }
+                }
+            }
+        }
+        at += wide
+    }
+}
+
+/// Everything that decides how letters look.
+@derive(Copy, Eq)
+struct Pen { face: u32 = 0, size: f32 = 14.0, letter: f32 = 0.0, italic: bool = false, color: u32 = 0xff000000 }
+
+/// Draws a picture that already has the size of the box, with round corners.
+fn Canvas.picture(mut c: Canvas, clip: Area, a: Area, radii: [f32; 4], pixels: Vec<u32>, w: i64, opacity: u32) {
+    let v = a.meet(clip)
+    if v.is_empty() || w != a.x1 - a.x0 || pixels.len().to_i64() < w * (a.y1 - a.y0) { return }
+    let r = fit_radii(radii, w.to_f32(), (a.y1 - a.y0).to_f32())
+    let round = r[0] + r[1] + r[2] + r[3] > 0.5
+    for y in v.y0..v.y1 {
+        for x in v.x0..v.x1 {
+            let p = pixels[((y - a.y0) * w + x - a.x0).to_u64()]
+            let cover = opacity
+            if round {
+                let left = (x - a.x0).to_f32() + 0.5
+                let right = (a.x1 - x).to_f32() - 0.5
+                let top = (y - a.y0).to_f32() + 0.5
+                let bottom = (a.y1 - y).to_f32() - 0.5
+                let i: u64 = if top < bottom { if left < right { 0 } else { 1 } } else { if left < right { 3 } else { 2 } }
+                let dx = r[i] - std.num.min(left, right)
+                let dy = r[i] - std.num.min(top, bottom)
+                if dx > 0.0 && dy > 0.0 { cover = (cover.to_f32() * inside_corner(dx, dy, r[i], r[i])).to_u32() }
+            }
+            let at = (y * c.size.w + x).to_u64()
+            if (p >> 24) > 0 && cover > 0 { c.px[at] = over(c.px[at], p, cover) }
+        }
+    }
+}
+
+/// A line of some width with round ends, for ticks and arrows.
+fn Canvas.stroke(mut c: Canvas, clip: Area, ax: f32, ay: f32, bx: f32, by: f32, width: f32, color: u32) {
+    let r = width / 2.0
+    let v = Area {
+        x0: std.f32.floor(std.num.min(ax, bx) - r).to_i64() - 1, y0: std.f32.floor(std.num.min(ay, by) - r).to_i64() - 1,
+        x1: std.f32.ceil(std.num.max(ax, bx) + r).to_i64() + 1, y1: std.f32.ceil(std.num.max(ay, by) + r).to_i64() + 1,
+    }.meet(clip)
+    let dx = bx - ax
+    let dy = by - ay
+    let len = std.num.max(dx * dx + dy * dy, 0.0001f32)
+    for y in v.y0..std.num.max(v.y1, v.y0) {
+        for x in v.x0..std.num.max(v.x1, v.x0) {
+            let px = x.to_f32() + 0.5 - ax
+            let py = y.to_f32() + 0.5 - ay
+            let t = std.f32.clamp((px * dx + py * dy) / len, 0.0, 1.0)
+            let ex = px - t * dx
+            let ey = py - t * dy
+            let k = (std.f32.clamp(r + 0.5 - std.f32.sqrt(ex * ex + ey * ey), 0.0, 1.0) * 255.0).to_u32()
+            if k > 0 {
+                let at = (y * c.size.w + x).to_u64()
+                c.px[at] = over(c.px[at], color, k)
+            }
+        }
+    }
+}

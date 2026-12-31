@@ -1,0 +1,655 @@
+/// Turns declarations into the computed `Look` of each element.
+namespace redraw_ui
+
+@derive(Copy, Eq, Show)
+enum Unit { Auto, Px, Pct }
+
+/// A length in device pixels, a percentage of the container, or `auto`.
+@derive(Copy, Eq, Show)
+struct Len { unit: Unit = .Auto, v: f32 = 0.0 }
+
+fn Len.px(v: f32) -> Len { Len { unit: .Px, v } }
+
+/// The length in pixels, given the size that 100% stands for.
+fn Len.of(l: Len, whole: f32) -> Option<f32> {
+    match l.unit { .Auto => .None, .Px => .Some(l.v), .Pct => .Some(l.v * whole / 100.0) }
+}
+
+fn Len.or_zero(l: Len, whole: f32) -> f32 { l.of(whole) ?? 0.0 }
+
+@derive(Copy, Eq, Show) enum Display { Block, Inline, InlineBlock, Flex, Grid, Table, Row, RowGroup, Cell, None }
+@derive(Copy, Eq, Show) enum Position { Static, Relative, Absolute, Fixed }
+@derive(Copy, Eq, Show) enum Align { Auto, Start, Center, End, Stretch, Baseline, Between, Around, Evenly }
+@derive(Copy, Eq, Show) enum Space { Normal, NoWrap, Pre, PreWrap }
+@derive(Copy, Eq, Show) enum Overflow { Visible, Hidden, Scroll }
+
+/// Shapes of the mouse pointer.
+@derive(Copy, Eq, Show)
+pub enum Cursor { Default, Pointer, Text, Move, ResizeX, ResizeY, Wait, Blocked }
+
+/// Sides go top, right, bottom, left. Lengths are already in device pixels.
+@derive(Copy)
+struct Look {
+    display: Display = .Inline
+    position: Position = .Static
+    z: i32 = 0
+    has_z: bool = false
+    inset: [Len; 4] = [Len {}, Len {}, Len {}, Len {}]
+    width: Len = Len {}
+    height: Len = Len {}
+    min_w: Len = Len {}
+    max_w: Len = Len {}
+    min_h: Len = Len {}
+    max_h: Len = Len {}
+    margin: [Len; 4] = [Len { unit: .Px }, Len { unit: .Px }, Len { unit: .Px }, Len { unit: .Px }]
+    padding: [Len; 4] = [Len { unit: .Px }, Len { unit: .Px }, Len { unit: .Px }, Len { unit: .Px }]
+    border: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    border_color: [u32; 4] = [0, 0, 0, 0]
+    radius: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    background: u32 = 0
+    opacity: f32 = 1.0
+    shadow_x: f32 = 0.0
+    shadow_y: f32 = 0.0
+    shadow_blur: f32 = 0.0
+    shadow_spread: f32 = 0.0
+    shadow_color: u32 = 0
+    outline: f32 = 0.0
+    outline_gap: f32 = 0.0
+    outline_color: u32 = 0
+    overflow_x: Overflow = .Visible
+    overflow_y: Overflow = .Visible
+    row: bool = true
+    wrap: bool = false
+    justify: Align = .Start
+    items: Align = .Stretch
+    own: Align = .Auto
+    grow: f32 = 0.0
+    shrink: f32 = 1.0
+    basis: Len = Len {}
+    gap_x: f32 = 0.0
+    gap_y: f32 = 0.0
+    columns: u32 = 0xffffffff
+    span: u32 = 1
+    ellipsis: bool = false
+    underline: bool = false
+    strike: bool = false
+    /// From here on, children inherit.
+    color: u32 = 0xff000000
+    accent: u32 = 0xff000000
+    font: u32 = 0
+    size: f32 = 14.0
+    bold: bool = false
+    italic: bool = false
+    /// A percentage is relative to `size`.
+    line: Len = Len { unit: .Pct, v: 140.0 }
+    align: Align = .Start
+    space: Space = .Normal
+    letter: f32 = 0.0
+    upper: bool = false
+    cursor: Cursor = .Default
+    visible: bool = true
+    markers: bool = true
+    vars: u32 = 0xffffffff
+}
+
+/// The look a child starts with.
+priv fn inherited(p: Look) -> Look {
+    Look {
+        color: p.color, accent: p.accent, font: p.font, size: p.size, bold: p.bold, italic: p.italic, line: p.line,
+        align: p.align, space: p.space, letter: p.letter, upper: p.upper, cursor: p.cursor, visible: p.visible,
+        markers: p.markers, vars: p.vars,
+    }
+}
+
+/// A CSS variable. `up` is the one declared before it, so an element sees those of its ancestors.
+struct Var { name: str, value: str, up: u32 }
+
+/// The width of a grid column.
+@derive(Copy, Eq, Show)
+enum Track { Fixed { len: Len }, Share { n: f32 }, Auto }
+
+/// `fill` is the least width of the columns of `repeat(auto-fill, minmax(...))`, or 0.
+struct Tracks { list: Vec<Track>, fill: f32 }
+
+/// What lengths and names depend on. `scale` is device pixels per CSS pixel.
+struct Scene { scale: f32 = 1.0, w: f32 = 0.0, h: f32 = 0.0 }
+
+/// Computed looks, shared by the elements that end up alike.
+struct Styles {
+    looks: Vec<Look> = []
+    vars: Vec<Var> = []
+    tracks: Vec<Tracks> = []
+    /// Values of `font-family`. The first is the default font.
+    fonts: Vec<str> = [""]
+    cache: Map<u64, u32> = Map.new()
+    scene: Scene = Scene {}
+}
+
+/// Forgets everything if the window changed, because lengths may depend on it.
+fn Styles.prepare(mut s: Styles, scale: f32, w: f32, h: f32) {
+    let same = s.scene.scale == scale && s.scene.w == w && s.scene.h == h
+    if same && s.looks.len() < 20000 { return }
+    s.looks.clear()
+    s.vars.clear()
+    s.tracks.clear()
+    s.cache = Map.new()
+    s.scene = Scene { scale, w, h }
+}
+
+/// Gives every node its look.
+fn Styles.assign(mut s: Styles, sheet: Sheet, mut d: Dom) {
+    let found: Vec<u32> = []
+    for i in 0..d.nodes.len() {
+        let parent = d.nodes[i].parent
+        if d.nodes[i].el == .Text {
+            d.nodes[i].style = d.node(parent).style
+            if s.looks[d.nodes[i].style.to_u64()].upper { d.nodes[i].text = uppercase(d.nodes[i].text) }
+            continue
+        }
+        let up = if parent == NONE { NONE } else { d.node(parent).style }
+        sheet.matching(d, i.to_u32(), s.scene.w / s.scene.scale, mut found)
+        let key = mix(up.to_u64() + 1, hash_text(d.nodes[i].css))
+        for r in found { key = mix(key, r.to_u64() + 1) }
+        if d.nodes[i].hidden { key = mix(key, 7) }
+        if s.cache.lookup(key) is .Some(known) {
+            d.nodes[i].style = known
+            continue
+        }
+        let base = if up == NONE { Look { size: 14.0 * s.scene.scale } } else { s.looks[up.to_u64()] }
+        let look = s.compute(sheet, found, d.nodes[i].css, base)
+        // The children of a row or grid, and what floats, are blocks even if they are inline by nature.
+        let is_item = up != NONE && (base.display == .Flex || base.display == .Grid)
+        if (is_item || look.position == .Absolute || look.position == .Fixed) && (look.display == .Inline || look.display == .InlineBlock) { look.display = .Block }
+        if d.nodes[i].hidden { look.display = .None }
+        let me = s.looks.len().to_u32()
+        s.looks.push(look)
+        s.cache.insert(key, me)
+        d.nodes[i].style = me
+    }
+}
+
+fn Styles.compute(mut s: Styles, sheet: Sheet, rules: Vec<u32>, css: str, parent: Look) -> Look {
+    let out = inherited(parent)
+    let own: Vec<Decl> = []
+    for part in css.split(";") {
+        if part.trim().len() == 0 { continue }
+        if read_decl(part) is .Ok(d) { own.push(d) }
+    }
+    // Variables first: a declaration may use one that comes later. Then the font size, which `em`
+    // depends on. Each time, the important ones go last.
+    for stage: u64 in 0..3 {
+        for important in [false, true] {
+            for r in rules {
+                let rule = sheet.rules[r.to_u64()]
+                for i in rule.from..rule.to {
+                    if sheet.decls[i].important == important { s.stage(sheet.decls[i], stage, parent, mut out) }
+                }
+            }
+            for i in 0..own.len() {
+                if own[i].important == important { s.stage(own[i], stage, parent, mut out) }
+            }
+        }
+    }
+    out
+}
+
+fn Styles.stage(mut s: Styles, d: Decl, stage: u64, parent: Look, mut out: Look) {
+    if d.name.starts_with("--") {
+        if stage == 0 {
+            s.vars.push(Var { name: d.name.clone(), value: d.value.clone(), up: out.vars })
+            out.vars = (s.vars.len() - 1).to_u32()
+        }
+        return
+    }
+    let is_size = d.name == "font-size"
+    if stage == 0 || is_size != (stage == 1) { return }
+    let value = s.with_vars(d.value, out.vars, 0)
+    let _ = s.apply(d.name, value, parent, mut out)
+}
+
+/// Replaces each `var(--name, otherwise)` with its value.
+fn Styles.with_vars(s: Styles, value: str, vars: u32, depth: u64) -> str {
+    let at = value.find("var(") ?? value.len()
+    if at == value.len() || depth > 16 { return value.clone() }
+    let level: u64 = 0
+    let end = at + 4
+    while end < value.len() && !(value.byte(end) == ')' && level == 0) {
+        match value.byte(end) { '(' => level += 1, ')' => level -= 1, _ => {} }
+        end += 1
+    }
+    let inner = value[at + 4..end].clone()
+    let comma = inner.find(",") ?? inner.len()
+    let name = inner[0..comma].trim()
+    let found = if comma < inner.len() { inner[comma + 1..inner.len()].trim() } else { "" }
+    let v = vars
+    while v != NONE {
+        if s.vars[v.to_u64()].name == name { found = s.vars[v.to_u64()].value.clone(); break }
+        v = s.vars[v.to_u64()].up
+    }
+    let out = value[0..at].clone()
+    out.push(found)
+    out.push(value[std.num.min(end + 1, value.len())..value.len()])
+    s.with_vars(out, vars, depth + 1)
+}
+
+priv const PROPS: str = " display position z-index top right bottom left inset width height min-width max-width min-height max-height margin margin-top margin-right margin-bottom margin-left padding padding-top padding-right padding-bottom padding-left border border-top border-right border-bottom border-left border-width border-color border-style border-radius background background-color opacity box-shadow outline outline-offset overflow overflow-x overflow-y flex flex-direction flex-wrap flex-grow flex-shrink flex-basis justify-content align-items align-self place-items gap row-gap column-gap grid-template-columns grid-column text-overflow text-decoration color accent-color font font-family font-size font-weight font-style line-height text-align white-space letter-spacing text-transform cursor visibility list-style box-sizing border-collapse user-select "
+
+/// What is wrong with a declaration, or nothing.
+priv fn check_decl(name: str, value: str) -> str {
+    if !listed(PROPS, name) {
+        let why = match name {
+            "transition" | "animation" | "transform" | "filter" => " Animations and transforms are not supported.",
+            "float" | "clear" => " Use display: flex.",
+            "background-image" => " Use an <img>.",
+            _ => hint(PROPS, name),
+        }
+        return "Unknown property \"$name\".$why"
+    }
+    if value.contains("var(") { return "" }
+    let s = Styles {}
+    let out = Look {}
+    if s.apply(name, value, Look {}, mut out) { return "" }
+    let help = match name {
+        "display" => "block, inline, inline-block, flex, grid, table or none",
+        "position" => "static, relative, absolute or fixed",
+        "overflow" | "overflow-x" | "overflow-y" => "visible, hidden, auto or scroll",
+        "justify-content" => "flex-start, center, flex-end, space-between, space-around or space-evenly",
+        "align-items" | "align-self" => "stretch, flex-start, center, flex-end or baseline",
+        "cursor" => "default, pointer, text, move, ew-resize, ns-resize, wait or not-allowed",
+        "color" | "background" | "background-color" | "border-color" => "a color such as #3b82f6, rgb(59 130 246 / 50%), a color name or transparent",
+        "grid-template-columns" => "sizes such as 200px 1fr auto, or repeat(3, 1fr)",
+        "white-space" => "normal, nowrap, pre or pre-wrap",
+        "box-sizing" => "border-box, which is already the default",
+        "border" => "width, style and color, such as 1px solid #ccc",
+        "box-shadow" => "x, y, blur, spread and color, such as 0 2px 8px rgba(0,0,0,0.2)",
+        _ => "",
+    }
+    if help.len() == 0 { return "\"$value\" is not valid for $name." }
+    "\"$value\" is not valid for $name. Use $help."
+}
+
+/// Splits by spaces, commas or slashes that are not inside parentheses.
+priv fn words(value: str, commas: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    let depth: u64 = 0
+    let from: u64 = 0
+    for i in 0..value.len() + 1 {
+        let c: u8 = if i < value.len() { value.byte(i) } else { ' ' }
+        if c == '(' { depth += 1 }
+        if c == ')' && depth > 0 { depth -= 1 }
+        let cut = i == value.len() || (depth == 0 && (c <= ' ' || (commas && c == ',')))
+        if cut {
+            if i > from { out.push(value[from..i].clone()) }
+            from = i + 1
+        }
+    }
+    out
+}
+
+/// Sets one property. False if the value is not valid.
+fn Styles.apply(mut s: Styles, name: str, value: str, parent: Look, mut o: Look) -> bool {
+    let em = if name == "font-size" { parent.size } else { o.size }
+    if value == "inherit" { return inherit(name, parent, mut o) }
+    match name {
+        "display" => o.display = match value {
+            "block" => .Block, "inline" => .Inline, "inline-block" | "inline-flex" => .InlineBlock, "flex" => .Flex, "grid" => .Grid,
+            "none" => .None, "table" => .Table, "table-row" => .Row, "table-cell" => .Cell, "table-row-group" => .RowGroup,
+            _ => return false,
+        },
+        "position" => o.position = match value { "static" => .Static, "relative" => .Relative, "absolute" => .Absolute, "fixed" => .Fixed, _ => return false },
+        "z-index" => {
+            if value == "auto" { o.has_z = false; return true }
+            o.z = (std.num.parse_i64(value) ?? return false).to_i32()
+            o.has_z = true
+        }
+        "top" => return s.len_into(value, em, mut o.inset[0]),
+        "right" => return s.len_into(value, em, mut o.inset[1]),
+        "bottom" => return s.len_into(value, em, mut o.inset[2]),
+        "left" => return s.len_into(value, em, mut o.inset[3]),
+        "inset" => return s.sides(value, em, mut o.inset),
+        "width" => return s.len_into(value, em, mut o.width),
+        "height" => return s.len_into(value, em, mut o.height),
+        "min-width" => return s.len_into(value, em, mut o.min_w),
+        "max-width" => return s.len_into(value, em, mut o.max_w),
+        "min-height" => return s.len_into(value, em, mut o.min_h),
+        "max-height" => return s.len_into(value, em, mut o.max_h),
+        "margin" => return s.sides(value, em, mut o.margin),
+        "margin-top" => return s.len_into(value, em, mut o.margin[0]),
+        "margin-right" => return s.len_into(value, em, mut o.margin[1]),
+        "margin-bottom" => return s.len_into(value, em, mut o.margin[2]),
+        "margin-left" => return s.len_into(value, em, mut o.margin[3]),
+        "padding" => return s.sides(value, em, mut o.padding),
+        "padding-top" => return s.len_into(value, em, mut o.padding[0]),
+        "padding-right" => return s.len_into(value, em, mut o.padding[1]),
+        "padding-bottom" => return s.len_into(value, em, mut o.padding[2]),
+        "padding-left" => return s.len_into(value, em, mut o.padding[3]),
+        "border" => {
+            for side: u64 in 0..4 { if !s.border(value, em, side, mut o) { return false } }
+        }
+        "border-top" => return s.border(value, em, 0, mut o),
+        "border-right" => return s.border(value, em, 1, mut o),
+        "border-bottom" => return s.border(value, em, 2, mut o),
+        "border-left" => return s.border(value, em, 3, mut o),
+        "border-width" => return s.sides_px(value, em, mut o.border),
+        "border-radius" => return s.sides_px(value, em, mut o.radius),
+        "border-style" => {
+            if value == "none" { o.border = [0.0, 0.0, 0.0, 0.0]; return true }
+            return value == "solid"
+        }
+        "border-color" => {
+            let c = read_color(value, o.color) ?? return false
+            o.border_color = [c, c, c, c]
+        }
+        "background" | "background-color" => o.background = if value == "none" { 0 } else { read_color(value, o.color) ?? return false },
+        "color" => o.color = read_color(value, parent.color) ?? return false,
+        "accent-color" => o.accent = read_color(value, o.color) ?? return false,
+        "opacity" => o.opacity = std.f32.clamp(number(value) ?? return false, 0.0, 1.0),
+        "box-shadow" => return s.shadow(value, em, mut o),
+        "outline" => {
+            if value == "none" || value == "0" { o.outline = 0.0; return true }
+            let kept = o.border
+            let colors = o.border_color
+            let ok = s.border(value, em, 0, mut o)
+            o.outline = o.border[0]
+            o.outline_color = o.border_color[0]
+            o.border = kept
+            o.border_color = colors
+            return ok
+        }
+        "outline-offset" => o.outline_gap = s.px(value, em) ?? return false,
+        "overflow" => {
+            let v = read_overflow(value) ?? return false
+            o.overflow_x = v
+            o.overflow_y = v
+        }
+        "overflow-x" => o.overflow_x = read_overflow(value) ?? return false,
+        "overflow-y" => o.overflow_y = read_overflow(value) ?? return false,
+        "flex" => return s.flex(value, em, mut o),
+        "flex-direction" => o.row = match value { "row" => true, "column" => false, _ => return false },
+        "flex-wrap" => o.wrap = match value { "wrap" => true, "nowrap" => false, _ => return false },
+        "flex-grow" => o.grow = number(value) ?? return false,
+        "flex-shrink" => o.shrink = number(value) ?? return false,
+        "flex-basis" => return s.len_into(value, em, mut o.basis),
+        "justify-content" => o.justify = read_align(value) ?? return false,
+        "align-items" => o.items = read_align(value) ?? return false,
+        "align-self" => o.own = if value == "auto" { .Auto } else { read_align(value) ?? return false },
+        "place-items" => {
+            o.items = read_align(value) ?? return false
+            o.justify = o.items
+        }
+        "gap" => {
+            let w = words(value, false)
+            if w.len() == 0 || w.len() > 2 { return false }
+            o.gap_y = s.px(w[0], em) ?? return false
+            o.gap_x = s.px(w[w.len() - 1], em) ?? return false
+        }
+        "row-gap" => o.gap_y = s.px(value, em) ?? return false,
+        "column-gap" => o.gap_x = s.px(value, em) ?? return false,
+        "grid-template-columns" => {
+            let t = s.read_tracks(value, em) ?? return false
+            o.columns = s.tracks.len().to_u32()
+            s.tracks.push(move t)
+        }
+        "grid-column" => {
+            if value == "1 / -1" { o.span = 1000; return true }
+            if !value.starts_with("span ") { return false }
+            o.span = std.num.max((std.num.parse_u64(value[5..value.len()].trim()) ?? return false).to_u32(), 1u32)
+        }
+        "text-overflow" => o.ellipsis = match value { "ellipsis" => true, "clip" => false, _ => return false },
+        "text-decoration" => {
+            o.underline = value == "underline"
+            o.strike = value == "line-through"
+            return o.underline || o.strike || value == "none"
+        }
+        "font" => return false,
+        "font-family" => {
+            let known = s.fonts.len()
+            for i in 0..s.fonts.len() { if s.fonts[i] == value { known = i } }
+            if known == s.fonts.len() { s.fonts.push(value.clone()) }
+            o.font = known.to_u32()
+        }
+        "font-size" => {
+            let l = s.length(value, em) ?? return false
+            let px = l.of(parent.size) ?? return false
+            o.size = std.f32.clamp(px, 1.0, 400.0)
+        }
+        "font-weight" => o.bold = match value { "normal" | "400" | "300" | "500" | "100" | "200" => false, "bold" | "bolder" | "600" | "700" | "800" | "900" => true, _ => return false },
+        "font-style" => o.italic = match value { "normal" => false, "italic" | "oblique" => true, _ => return false },
+        "line-height" => {
+            if value == "normal" { o.line = Len { unit: .Pct, v: 120.0 }; return true }
+            let n: Option<f32> = number(value)
+            if n is .Some(times) { o.line = Len { unit: .Pct, v: times * 100.0 }; return true }
+            return s.len_into(value, em, mut o.line)
+        }
+        "text-align" => o.align = match value { "left" | "start" => .Start, "center" => .Center, "right" | "end" => .End, _ => return false },
+        "white-space" => o.space = match value { "normal" => .Normal, "nowrap" => .NoWrap, "pre" => .Pre, "pre-wrap" | "pre-line" => .PreWrap, _ => return false },
+        "letter-spacing" => o.letter = if value == "normal" { 0.0 } else { s.px(value, em) ?? return false },
+        "text-transform" => o.upper = match value { "uppercase" => true, "none" => false, _ => return false },
+        "cursor" => o.cursor = match value {
+            "default" | "auto" => .Default, "pointer" => .Pointer, "text" => .Text, "move" | "grab" => .Move, "ew-resize" | "col-resize" => .ResizeX,
+            "ns-resize" | "row-resize" => .ResizeY, "wait" => .Wait, "not-allowed" => .Blocked, _ => return false,
+        },
+        "visibility" => o.visible = match value { "visible" => true, "hidden" => false, _ => return false },
+        "list-style" => o.markers = match value { "none" => false, "disc" | "decimal" => true, _ => return false },
+        "box-sizing" => return value == "border-box",
+        "border-collapse" => return value == "collapse" || value == "separate",
+        "user-select" => return value == "none" || value == "auto",
+        _ => return false,
+    }
+    true
+}
+
+priv fn inherit(name: str, p: Look, mut o: Look) -> bool {
+    match name {
+        "color" => o.color = p.color,
+        "font" => { o.font = p.font; o.size = p.size; o.bold = p.bold; o.italic = p.italic; o.line = p.line }
+        "font-family" => o.font = p.font,
+        "font-size" => o.size = p.size,
+        "font-weight" => o.bold = p.bold,
+        "line-height" => o.line = p.line,
+        "cursor" => o.cursor = p.cursor,
+        "background" | "background-color" => o.background = p.background,
+        "text-align" => o.align = p.align,
+        _ => return false,
+    }
+    true
+}
+
+priv fn number(v: str) -> Option<f32> {
+    let n: Option<f64> = try std.num.parse_f64(v)
+    match n { .Some(x) => if std.f64.is_finite(x) { .Some(x.to_f32()) } else { .None }, .None => .None }
+}
+
+/// Reads `12px`, `50%`, `1.5em`, `2rem`, `100vh`, `0` or `auto`.
+fn Styles.length(s: Styles, v: str, em: f32) -> Option<Len> {
+    if v == "auto" || v == "none" { return .Some(Len {}) }
+    if v == "0" { return .Some(Len.px(0.0)) }
+    let units: [(str, f32); 6] = [("px", s.scene.scale), ("rem", 14.0 * s.scene.scale), ("em", em), ("vw", s.scene.w / 100.0), ("vh", s.scene.h / 100.0), ("%", 1.0)]
+    for u in units {
+        if !v.ends_with(u.0) { continue }
+        let .Some(n) = number(v[0..v.len() - u.0.len()]) else { return .None }
+        return .Some(Len { unit: if u.0 == "%" { .Pct } else { .Px }, v: std.f32.clamp(n * u.1, -1000000.0, 1000000.0) })
+    }
+    .None
+}
+
+fn Styles.len_into(s: Styles, v: str, em: f32, mut out: Len) -> bool {
+    out = s.length(v, em) ?? return false
+    true
+}
+
+/// A length that can't be a percentage.
+fn Styles.px(s: Styles, v: str, em: f32) -> Option<f32> {
+    let .Some(l) = s.length(v, em) else { return .None }
+    if l.unit == .Px { .Some(l.v) } else { .None }
+}
+
+/// One to four values: all; vertical and horizontal; top, horizontal and bottom; or each side.
+priv fn side_of(count: u64, side: u64) -> u64 {
+    if side < count { side } else if side == 3 && count > 1 { 1 } else { 0 }
+}
+
+fn Styles.sides(s: Styles, value: str, em: f32, mut out: [Len; 4]) -> bool {
+    let w = words(value, false)
+    if w.len() == 0 || w.len() > 4 { return false }
+    for i: u64 in 0..4 { out[i] = s.length(w[side_of(w.len(), i)], em) ?? return false }
+    true
+}
+
+fn Styles.sides_px(s: Styles, value: str, em: f32, mut out: [f32; 4]) -> bool {
+    let w = words(value, false)
+    if w.len() == 0 || w.len() > 4 { return false }
+    // 50% makes a circle. Painting limits the radius to half of the side.
+    for i: u64 in 0..4 {
+        let word = w[side_of(w.len(), i)]
+        out[i] = if word == "50%" { 100000.0 } else { std.num.max(s.px(word, em) ?? return false, 0.0f32) }
+    }
+    true
+}
+
+fn Styles.border(s: Styles, value: str, em: f32, side: u64, mut o: Look) -> bool {
+    if value == "none" || value == "0" { o.border[side] = 0.0; return true }
+    let width = 3.0 * s.scene.scale
+    let color = o.color
+    for w in words(value, false) {
+        if s.px(w, em) is .Some(px) { width = px; continue }
+        if w == "solid" { continue }
+        color = read_color(w, o.color) ?? return false
+    }
+    // A line that exists is at least one pixel wide.
+    o.border[side] = if width > 0.0 { std.num.max(std.f32.round(width), 1.0f32) } else { 0.0 }
+    o.border_color[side] = color
+    true
+}
+
+fn Styles.shadow(s: Styles, value: str, em: f32, mut o: Look) -> bool {
+    o.shadow_color = 0
+    if value == "none" { return true }
+    let n: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    let i: u64 = 0
+    let color: u32 = redraw.rgba(0, 0, 0, 80)
+    for w in words(value, false) {
+        if s.px(w, em) is .Some(px) {
+            if i == 4 { return false }
+            n[i] = px
+            i += 1
+        } else { color = read_color(w, o.color) ?? return false }
+    }
+    if i < 2 { return false }
+    o.shadow_x = n[0]
+    o.shadow_y = n[1]
+    o.shadow_blur = std.num.max(n[2], 0.0f32)
+    o.shadow_spread = n[3]
+    o.shadow_color = color
+    true
+}
+
+fn Styles.flex(s: Styles, value: str, em: f32, mut o: Look) -> bool {
+    if value == "none" { o.grow = 0.0; o.shrink = 0.0; o.basis = Len {}; return true }
+    if value == "auto" { o.grow = 1.0; o.shrink = 1.0; o.basis = Len {}; return true }
+    let w = words(value, false)
+    if w.len() == 0 || w.len() > 3 { return false }
+    o.grow = number(w[0]) ?? return false
+    o.shrink = 1.0
+    o.basis = Len.px(0.0)
+    for i in 1..w.len() {
+        if number(w[i]) is .Some(n) && i == 1 { o.shrink = n } else { o.basis = s.length(w[i], em) ?? return false }
+    }
+    true
+}
+
+fn Styles.read_tracks(s: Styles, value: str, em: f32) -> Option<Tracks> {
+    let out = Tracks { list: [], fill: 0.0 }
+    if value == "none" { return .Some(move out) }
+    for w in words(value, false) {
+        if w.starts_with("repeat(") && w.ends_with(")") {
+            let inner = w[7..w.len() - 1].clone()
+            let comma = inner.find(",") ?? return .None
+            let count = inner[0..comma].trim()
+            let what = inner[comma + 1..inner.len()].trim()
+            if count == "auto-fill" || count == "auto-fit" {
+                if !what.starts_with("minmax(") { return .None }
+                let least = what[7..what.len()].clone().split(",")
+                out.fill = s.px(least[0].trim(), em) ?? return .None
+                continue
+            }
+            let n = std.num.parse_u64(count) ?? return .None
+            if n > 100 { return .None }
+            for _i in 0..n {
+                for one in words(what, false) { out.list.push(s.track(one, em) ?? return .None) }
+            }
+        } else { out.list.push(s.track(w, em) ?? return .None) }
+    }
+    .Some(move out)
+}
+
+fn Styles.track(s: Styles, w: str, em: f32) -> Option<Track> {
+    if w == "auto" { return .Some(.Auto) }
+    if w.starts_with("minmax(") && w.ends_with(")") {
+        let comma = w.find(",") ?? return .None
+        return s.track(w[comma + 1..w.len() - 1].trim(), em)
+    }
+    if w.ends_with("fr") { return .Some(.Share(number(w[0..w.len() - 2]) ?? return .None)) }
+    .Some(.Fixed(s.length(w, em) ?? return .None))
+}
+
+priv fn read_overflow(v: str) -> Option<Overflow> {
+    match v { "visible" => .Some(.Visible), "hidden" => .Some(.Hidden), "auto" | "scroll" => .Some(.Scroll), _ => .None }
+}
+
+priv fn read_align(v: str) -> Option<Align> {
+    match v {
+        "flex-start" | "start" | "normal" => .Some(.Start), "center" => .Some(.Center), "flex-end" | "end" => .Some(.End), "stretch" => .Some(.Stretch),
+        "baseline" => .Some(.Baseline), "space-between" => .Some(.Between), "space-around" => .Some(.Around), "space-evenly" => .Some(.Evenly),
+        _ => .None,
+    }
+}
+
+/// Reads a color into the format of `redraw.rgba`.
+priv fn read_color(raw: str, current: u32) -> Option<u32> {
+    let v = std.text.ascii_lower_str(raw)
+    if v == "transparent" { return .Some(0) }
+    if v == "currentcolor" { return .Some(current) }
+    if v.starts_with("#") {
+        let n = v.len() - 1
+        if n != 3 && n != 4 && n != 6 && n != 8 { return .None }
+        let c: [u32; 4] = [0, 0, 0, 255]
+        let step: u64 = if n < 6 { 1 } else { 2 }
+        for i in 0..n / step {
+            let a = hex(v.byte(1 + i * step)) ?? return .None
+            let b = if step == 2 { hex(v.byte(2 + i * step)) ?? return .None } else { a }
+            c[i] = a * 16 + b
+        }
+        return .Some(redraw.rgba(c[0], c[1], c[2], c[3]))
+    }
+    if (v.starts_with("rgb(") || v.starts_with("rgba(")) && v.ends_with(")") {
+        let open = v.find("(") ?? return .None
+        let inner = v[open + 1..v.len() - 1].clone().replace("/", " ")
+        let w = words(inner, true)
+        if w.len() != 3 && w.len() != 4 { return .None }
+        let c: [f32; 4] = [0.0, 0.0, 0.0, 255.0]
+        for i in 0..w.len() {
+            let word = w[i]
+            let whole: f32 = if i == 3 { 1.0 } else { 255.0 }
+            let n = if word.ends_with("%") { (number(word[0..word.len() - 1]) ?? return .None) / 100.0 * whole } else { number(word) ?? return .None }
+            c[i] = std.f32.clamp(if i == 3 { n * 255.0 } else { n }, 0.0, 255.0)
+        }
+        return .Some(redraw.rgba(std.f32.round(c[0]).to_u32(), std.f32.round(c[1]).to_u32(), std.f32.round(c[2]).to_u32(), std.f32.round(c[3]).to_u32()))
+    }
+    let n: u32 = match v {
+        "black" => 0x000000, "white" => 0xffffff, "red" => 0xff0000, "green" => 0x008000, "blue" => 0x0000ff, "yellow" => 0xffff00,
+        "orange" => 0xffa500, "purple" => 0x800080, "pink" => 0xffc0cb, "gray" | "grey" => 0x808080, "silver" => 0xc0c0c0, "brown" => 0xa52a2a,
+        "cyan" | "aqua" => 0x00ffff, "magenta" | "fuchsia" => 0xff00ff, "lime" => 0x00ff00, "navy" => 0x000080, "teal" => 0x008080, "maroon" => 0x800000,
+        "olive" => 0x808000, "gold" => 0xffd700, "tomato" => 0xff6347, "crimson" => 0xdc143c, "indigo" => 0x4b0082, "violet" => 0xee82ee,
+        "lightgray" | "lightgrey" => 0xd3d3d3, "darkgray" | "darkgrey" => 0xa9a9a9, "whitesmoke" => 0xf5f5f5, "lightblue" => 0xadd8e6, "steelblue" => 0x4682b4,
+        "darkred" => 0x8b0000, "darkgreen" => 0x006400, "darkblue" => 0x00008b, "lightgreen" => 0x90ee90, "salmon" => 0xfa8072, "beige" => 0xf5f5dc,
+        _ => return .None,
+    }
+    .Some(redraw.rgb(n >> 16, n >> 8, n))
+}
+
+priv fn hex(c: u8) -> Option<u32> {
+    if c >= '0' && c <= '9' { return .Some((c - '0').to_u32()) }
+    if c >= 'a' && c <= 'f' { return .Some((c - 'a' + 10).to_u32()) }
+    .None
+}

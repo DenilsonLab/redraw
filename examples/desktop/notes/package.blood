@@ -1,0 +1,8 @@
+/// A text editor: opens and saves files, and asks before losing changes.
+Package {
+    name: "notes"
+    version: "0.1.0"
+    entry: "notes.main"
+    deps: [Dep { name: "redraw_ui", caps: [.Fs, .Net, .Env, .Clock, .Stdio], allow_ffi: true }]
+    caps: [.Fs, .Net, .Env, .Clock, .Stdio]
+}

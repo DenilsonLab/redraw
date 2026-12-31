@@ -1,0 +1,512 @@
+/// The keyboard: writing and selecting text, and moving around a page without the mouse.
+namespace redraw_ui
+
+fn Dom.is_typed(d: Dom, n: u32) -> bool { let el = d.node(n).el; el == .Field || el == .Area }
+
+fn Dom.is_in(d: Dom, n: u32, parent: u32) -> bool {
+    let at = n
+    while at != NONE { if at == parent { return true }; at = d.node(at).parent }
+    false
+}
+
+fn Dom.takes_focus(d: Dom, n: u32) -> bool {
+    let node = d.node(n)
+    if node.disabled || node.hidden { return false }
+    match node.el {
+        .Button | .Field | .Area | .Check | .Radio | .Range | .Select => true,
+        .Text => false,
+        _ => d.attr(n, "tabindex").is_some() || (node.tag == "a" && d.attr(n, "onclick").is_some()),
+    }
+}
+
+/// The control of a `<label>`: the one its `for` names, or the first one inside.
+fn Dom.labeled(d: Dom, n: u32) -> u32 {
+    let id = d.attr(n, "for") ?? ""
+    for i in 0..d.nodes.len() {
+        let one = i.to_u32()
+        if id.len() > 0 { if d.nodes[i].id == id { return one }; continue }
+        if one != n && d.is_in(one, n) && d.takes_focus(one) { return one }
+    }
+    NONE
+}
+
+/// What a control holds, as text.
+fn Dom.held(d: Dom, n: u32) -> str {
+    let node = d.node(n)
+    match node.el { .Check => if node.checked { "true" } else { "false" }, .Radio => if node.checked { "true" } else { "false" }, _ => node.value.clone() }
+}
+
+fn Dom.hold(mut d: Dom, n: u32, value: str) {
+    let i = n.to_u64()
+    match d.nodes[i].el {
+        .Check | .Radio => d.nodes[i].checked = value == "true",
+        .Select => {
+            d.nodes[i].value = value.clone()
+            for o in d.options(n) { d.nodes[o.to_u64()].checked = d.nodes[o.to_u64()].value == value }
+        }
+        _ => d.nodes[i].value = value.clone(),
+    }
+}
+
+/// Sets what `:hover`, `:active` and `:focus` match.
+fn Dom.mark(mut d: Dom, hover: u64, pressed: u64, focus: u64, by_keyboard: bool) {
+    let h = d.by_key(hover)
+    let a = d.by_key(pressed)
+    let f = d.by_key(focus)
+    for i in 0..d.nodes.len() {
+        d.nodes[i].hover = false
+        d.nodes[i].active = false
+        d.nodes[i].focus = false
+    }
+    let at = h
+    while at != NONE { d.nodes[at.to_u64()].hover = !d.nodes[at.to_u64()].disabled; at = d.node(at).parent }
+    at = a
+    while at != NONE { d.nodes[at.to_u64()].active = !d.nodes[at.to_u64()].disabled; at = d.node(at).parent }
+    if f != NONE && (by_keyboard || d.is_typed(f)) { d.nodes[f.to_u64()].focus = true }
+}
+
+// Places in a text
+
+fn next_place(s: str, at: u64) -> u64 { if at >= s.len() { s.len() } else { std.num.min(at + char_len(s.byte(at)), s.len()) } }
+
+fn last_place(s: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 {
+        i -= 1
+        if (s.byte(i) & 0xc0) != 0x80 { return i }
+    }
+    0
+}
+
+/// Letters of any language are part of words. Spaces and ASCII signs are not.
+priv fn in_word(s: str, at: u64) -> bool {
+    let b = s.byte(at)
+    b >= 128 || b == '_' || (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+fn word_left(s: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 && !in_word(s, i - 1) { i -= 1 }
+    while i > 0 && in_word(s, i - 1) { i -= 1 }
+    i
+}
+
+fn word_end(s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len() && in_word(s, i) { i += 1 }
+    i
+}
+
+fn word_right(s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len() && !in_word(s, i) { i += 1 }
+    word_end(s, i)
+}
+
+/// The node that has the focus and is being typed in, or `NONE`.
+fn Page.field(p: Page) -> u32 {
+    let n = p.doc.dom.by_key(p.focus)
+    if n != NONE && p.doc.dom.is_typed(n) { n } else { NONE }
+}
+
+fn Page.field_width(p: Page, n: u32) -> f32 {
+    let b = p.l.boxes[n.to_u64()]
+    let e = edges(p.doc.look(n), b.w)
+    std.num.max(b.w - e[1] - e[3], 0.0f32)
+}
+
+/// The place in the text of a field closest to a point of the window.
+fn Page.place_in_text(p: Page, n: u32, x: i64, y: i64) -> u64 {
+    let k = p.doc.look(n)
+    let area = p.area_of(n)
+    let e = edges(k, p.l.boxes[n.to_u64()].w)
+    let shown = p.doc.shown(n)
+    let lines = p.typed_lines(n)
+    let row: u64 = 0
+    let px = x.to_f32() - area.x0.to_f32() - e[3]
+    if p.doc.dom.node(n).el == .Area {
+        let from_top = y.to_f32() - area.y0.to_f32() - e[0] + p.scroll_of(n).1
+        row = std.num.min(std.num.max(from_top / std.num.max(p.doc.line(k).0, 1.0f32), 0.0f32).to_u64(), lines.len() - 1)
+    } else { px += p.typing.slide - p.doc.text_start(k, shown, p.field_width(n)) }
+    p.place_in_line(n, shown, lines[row], px)
+}
+
+priv fn Page.place_in_line(p: Page, n: u32, shown: str, line: (u64, u64), px: f32) -> u64 {
+    let k = p.doc.look(n)
+    let face = p.doc.face(k)
+    let at = line.0
+    let left: f32 = 0.0
+    while at < line.1 {
+        let w = p.doc.fonts.advance(face, char_from(shown, at), k.size) + k.letter
+        if left + w / 2.0 > px { break }
+        left += w
+        at += char_len(shown.byte(at))
+    }
+    if (p.doc.dom.attr(n, "type") ?? "") != "password" { return at }
+    // Dots stand for characters.
+    let value = p.doc.dom.node(n).value
+    let real: u64 = 0
+    for _i in 0..at / 3 { real = next_place(value, real) }
+    real
+}
+
+fn Page.typed_lines(p: Page, n: u32) -> Vec<(u64, u64)> {
+    if p.doc.dom.node(n).el == .Area { return p.doc.area_lines(p.doc.look(n), p.doc.dom.node(n).value, p.field_width(n)) }
+    [(0u64, p.doc.shown(n).len())]
+}
+
+/// Keeps the caret in view and visible.
+fn Page.follow_caret(mut p: Page) {
+    p.idle_ms = 0
+    p.typing.blink = true
+    p.touch(.List)
+    let n = p.field()
+    if n == NONE || n.to_u64() >= p.l.boxes.len() { return }
+    let k = p.doc.look(n)
+    let w = p.field_width(n)
+    if p.doc.dom.node(n).el == .Area {
+        let lines = p.typed_lines(n)
+        let row = p.row_of(lines)
+        let tall = p.doc.line(k).0
+        let e = edges(k, p.l.boxes[n.to_u64()].w)
+        let view = p.l.boxes[n.to_u64()].h - e[0] - e[2]
+        let top = tall * row.to_f32()
+        let (sx, sy) = p.scroll_of(n)
+        if top < sy { p.set_scroll(n, sx, top) } else if top + tall > sy + view { p.set_scroll(n, sx, top + tall - view) }
+        return
+    }
+    let shown = p.doc.shown(n)
+    let at = p.doc.shown_at(n, p.typing.caret)
+    let x = p.doc.fonts.text_width(p.doc.face(k), shown[0..at].clone(), k.size, k.letter)
+    let all = p.doc.fonts.text_width(p.doc.face(k), shown, k.size, k.letter)
+    if x < p.typing.slide { p.typing.slide = x }
+    if x > p.typing.slide + w - 2.0 { p.typing.slide = x - w + 2.0 }
+    p.typing.slide = std.num.max(std.num.min(p.typing.slide, all - w + 2.0), 0.0f32)
+}
+
+fn Page.row_of(p: Page, lines: Vec<(u64, u64)>) -> u64 {
+    let row: u64 = 0
+    for i in 0..lines.len() { if lines[i].0 <= p.typing.caret { row = i } }
+    row
+}
+
+fn Page.selection(p: Page) -> (u64, u64) {
+    (std.num.min(p.typing.anchor, p.typing.caret), std.num.max(p.typing.anchor, p.typing.caret))
+}
+
+/// Replaces the selection, or `from..to`, with some text.
+fn Page.replace_text(mut p: Page, n: u32, from: u64, to: u64, new: str, letter: bool) {
+    let node = p.doc.dom.node(n)
+    if p.doc.dom.attr(n, "readonly").is_some() { return }
+    let old = node.value.clone()
+    let add = new.clone()
+    if node.el == .Field { add = add.replace("\r", "").replace("\n", " ") } else { add = add.replace("\r\n", "\n") }
+    if (p.doc.dom.attr(n, "type") ?? "") == "number" {
+        let digits = ""
+        for c in add.chars() { if (c >= '0' && c <= '9') || c == '.' || c == '-' || c == ',' { digits.push(if c == ',' { "." } else { std.text.from_scalar(c) }) } }
+        add = move digits
+    }
+    let most = p.doc.dom.number(n, "maxlength", 0.0)
+    if most > 0.0 {
+        let kept = count_chars(old) - count_chars(old[from..to].clone())
+        let room = if most.to_u64() > kept { most.to_u64() - kept } else { 0 }
+        let cut: u64 = 0
+        for _i in 0..std.num.min(room, count_chars(add)) { cut = next_place(add, cut) }
+        add = add[0..cut].clone()
+    }
+    if add.len() == 0 && from == to { return }
+    if !(letter && p.joined) {
+        p.undo.push(Step { text: old.clone(), caret: p.typing.caret })
+        if p.undo.len() > 200 { let _ = try p.undo.remove(0) }
+    }
+    p.joined = letter
+    let out = old[0..from].clone()
+    out.push(add)
+    let caret = out.len()
+    out.push(old[to..old.len()])
+    p.typing.anchor = caret
+    p.typing.caret = caret
+    p.change(n, out, false)
+    p.follow_caret()
+}
+
+/// Characters typed by the user.
+fn Page.text(mut p: Page, text: str) {
+    p.settle()
+    p.typing_starts()
+    let n = p.field()
+    if n != NONE {
+        let (from, to) = p.selection()
+        p.replace_text(n, from, to, text, text != " ")
+        return
+    }
+    if p.popup is .Some(q) && text != " " {
+        // A letter goes to the next option that starts with it.
+        let want = std.text.ascii_lower_str(text)
+        for i in 1..q.options.len() + 1 {
+            let at = (q.hot + i) % q.options.len()
+            if !std.text.ascii_lower_str(q.options[at].1).starts_with(want) { continue }
+            let shown = ((q.area.y1 - q.area.y0) / q.row).to_u64()
+            p.popup = .Some(Popup { hot: at, first: if at < q.first { at } else if at >= q.first + shown { at + 1 - shown } else { q.first }, ..q.clone() })
+            p.touch(.List)
+            break
+        }
+        return
+    }
+    let f = p.doc.dom.by_key(p.focus)
+    if text == " " && f != NONE { p.activate(f) }
+}
+
+fn Page.paste(mut p: Page, text: str) {
+    p.settle()
+    let n = p.field()
+    if n == NONE { return }
+    let (from, to) = p.selection()
+    p.replace_text(n, from, to, text, false)
+}
+
+priv fn Page.typing_starts(mut p: Page) {
+    p.idle_ms = 0
+    if p.tip { p.tip = false; p.touch(.List) }
+}
+
+/// A key goes down. Letters come here only with Ctrl or Alt; the rest go to `text`.
+fn Page.key(mut p: Page, key: Key, mods: Mods) {
+    p.settle()
+    p.typing_starts()
+    if p.popup.is_some() { p.popup_key(key); return }
+    if p.shortcut(key, mods) { return }
+    let n = p.field()
+    if n != NONE && p.edit_key(n, key, mods) { return }
+    let f = p.doc.dom.by_key(p.focus)
+    match key {
+        .Tab => p.tab(mods.shift),
+        .Escape => {
+            // Closes the last dialog, if it wants to know.
+            let last = NONE
+            for i in 0..p.doc.dom.nodes.len() { if p.doc.dom.nodes[i].el == .Dialog && p.is_shown(i.to_u32()) { last = i.to_u32() } }
+            if last != NONE { p.leave_field(); let _ = p.emit(last, "onclose") } else if n != NONE { p.set_focus(NONE, false) }
+        }
+        .Enter => {
+            if n != NONE {
+                p.leave_field()
+                let form = p.doc.dom.closest(n, .Form)
+                if form != NONE && p.can_submit(form) { let _ = p.emit(form, "onsubmit") }
+            } else if f != NONE { p.activate(f) }
+        }
+        .Up | .Down | .Left | .Right => p.arrow(f, key),
+        .PageUp | .PageDown | .Home | .End => {
+            let h = p.canvas.size.h.to_f32()
+            let far = match key { .PageUp => -h * 0.85, .PageDown => h * 0.85, .Home => -10000000.0, _ => 10000000.0 }
+            p.scroll_near(f, far)
+        }
+        _ => {}
+    }
+}
+
+/// Arrows change radios, ranges and lists, or scroll.
+fn Page.arrow(mut p: Page, f: u32, key: Key) {
+    let ahead = key == .Down || key == .Right
+    if f != NONE {
+        match p.doc.dom.node(f).el {
+            .Range => {
+                let step = p.doc.dom.number(f, "step", 1.0)
+                let v = std.num.parse_f64(p.doc.dom.node(f).value.trim()) ?? p.doc.dom.number(f, "min", 0.0)
+                p.set_range(f, if key == .Up || key == .Right { v + step } else { v - step }, true)
+                return
+            }
+            .Select => {
+                let options = p.doc.dom.options(f)
+                for i in 0..options.len() {
+                    if !p.doc.dom.node(options[i]).checked { continue }
+                    let to = if ahead { std.num.min(i + 1, options.len() - 1) } else { i - std.num.min(i, 1u64) }
+                    let value = p.doc.dom.node(options[to]).value.clone()
+                    p.choose(f, value)
+                    return
+                }
+                return
+            }
+            .Radio => {
+                let group: Vec<u32> = []
+                let at: u64 = 0
+                let name = p.doc.dom.attr(f, "name") ?? ""
+                for i in 0..p.doc.dom.nodes.len() {
+                    let one = i.to_u32()
+                    if p.doc.dom.nodes[i].el != .Radio || p.doc.dom.nodes[i].disabled || p.doc.dom.nodes[i].bind != p.doc.dom.node(f).bind || (p.doc.dom.attr(one, "name") ?? "") != name { continue }
+                    if one == f { at = group.len() }
+                    group.push(one)
+                }
+                let to = group[(at + if ahead { 1 } else { group.len() - 1 }) % group.len()]
+                p.set_focus(to, true)
+                if to != f { p.change(to, "true", true) }
+                return
+            }
+            _ => {}
+        }
+    }
+    let far = 48.0 * p.scale
+    match key { .Up => p.scroll_near(f, -far), .Down => p.scroll_near(f, far), _ => {} }
+}
+
+/// Scrolls the box that contains the focus, or else the first one that can.
+fn Page.scroll_near(mut p: Page, f: u32, far: f32) {
+    let at = if f != NONE { f } else { p.at(p.pointer.0, p.pointer.1) }
+    while at != NONE {
+        if p.scroll_by(at, 0.0, far) { return }
+        at = p.doc.dom.node(at).parent
+    }
+    for i in 0..p.doc.dom.nodes.len() {
+        if p.is_shown(i.to_u32()) && p.scroll_by(i.to_u32(), 0.0, far) { return }
+    }
+}
+
+fn Page.popup_key(mut p: Page, key: Key) {
+    let .Some(q) = p.popup.clone() else { return }
+    let shown = ((q.area.y1 - q.area.y0) / q.row).to_u64()
+    p.touch(.List)
+    match key {
+        .Up | .Down => {
+            let hot = if key == .Down { std.num.min(q.hot + 1, q.options.len() - 1) } else { q.hot - std.num.min(q.hot, 1u64) }
+            let first = if hot < q.first { hot } else if hot >= q.first + shown { hot + 1 - shown } else { q.first }
+            p.popup = .Some(Popup { hot, first, ..q })
+        }
+        .Enter | .Tab => {
+            p.popup = .None
+            let n = p.doc.dom.by_key(q.key)
+            if n != NONE { p.choose(n, q.options[q.hot].0) }
+        }
+        _ => p.popup = .None,
+    }
+}
+
+/// Activates the element whose `shortcut` is this key, such as "ctrl+s", "F5" or "delete".
+fn Page.shortcut(mut p: Page, key: Key, mods: Mods) -> bool {
+    let name = ""
+    if mods.ctrl { name.push("ctrl+") }
+    if mods.alt { name.push("alt+") }
+    if mods.shift { name.push("shift+") }
+    let plain = match key {
+        .Enter => "enter", .Escape => "escape", .Tab => "tab", .Backspace => "backspace", .Delete => "delete", .Left => "left", .Right => "right",
+        .Up => "up", .Down => "down", .Home => "home", .End => "end", .PageUp => "pageup", .PageDown => "pagedown",
+        .Function(n) => "f$n", .Letter(c) => std.text.ascii_lower_str(std.text.from_scalar(c)),
+    }
+    name.push(plain)
+    // While typing, only shortcuts that don't write or edit.
+    let edits = p.field() != NONE && !mods.ctrl && !mods.alt && match key { .Function(_) | .Escape => false, _ => true }
+    if edits { return false }
+    let inside: u32 = 0
+    for i in 0..p.doc.dom.nodes.len() { if p.doc.dom.nodes[i].el == .Dialog && p.is_shown(i.to_u32()) { inside = i.to_u32() } }
+    for i in 0..p.doc.dom.nodes.len() {
+        let n = i.to_u32()
+        let .Some(want) = p.doc.dom.attr(n, "shortcut") else { continue }
+        if std.text.ascii_lower_str(want).replace(" ", "") != name || p.doc.dom.nodes[i].disabled || !p.doc.dom.is_in(n, inside) || !p.is_shown(n) { continue }
+        if p.doc.dom.is_typed(n) { p.set_focus(n, true) } else { p.activate(n) }
+        return true
+    }
+    false
+}
+
+/// Keys of a field. False if the key means nothing to it.
+fn Page.edit_key(mut p: Page, n: u32, key: Key, mods: Mods) -> bool {
+    let text = p.doc.dom.node(n).value.clone()
+    let area = p.doc.dom.node(n).el == .Area
+    let (from, to) = p.selection()
+    let caret = p.typing.caret
+    let some = to > from
+    match key {
+        .Letter(c) => {
+            if !mods.ctrl || mods.alt { return false }
+            match c {
+                'a' | 'A' => { p.typing.anchor = 0; p.typing.caret = text.len(); p.touch(.List) }
+                'c' | 'C' | 'x' | 'X' => {
+                    if !some || (p.doc.dom.attr(n, "type") ?? "") == "password" { return true }
+                    p.copied = .Some(text[from..to].clone())
+                    if c == 'x' || c == 'X' { p.replace_text(n, from, to, "", false) }
+                }
+                'v' | 'V' => p.wants_paste = true,
+                'z' | 'Z' => {
+                    let last: Option<Step> = try p.undo.pop()
+                    if last is .Some(step) {
+                        p.typing.caret = step.caret
+                        p.typing.anchor = step.caret
+                        p.joined = false
+                        p.change(n, step.text, false)
+                        p.follow_caret()
+                    }
+                }
+                _ => return false,
+            }
+        }
+        .Backspace => {
+            let start = if some { from } else if mods.ctrl { word_left(text, caret) } else { last_place(text, caret) }
+            p.replace_text(n, start, if some { to } else { caret }, "", false)
+        }
+        .Delete => {
+            let end = if some { to } else if mods.ctrl { word_right(text, caret) } else { next_place(text, caret) }
+            p.replace_text(n, if some { from } else { caret }, end, "", false)
+        }
+        .Left => p.move_caret(if some && !mods.shift && !mods.ctrl { from } else if mods.ctrl { word_left(text, caret) } else { last_place(text, caret) }, mods.shift),
+        .Right => p.move_caret(if some && !mods.shift && !mods.ctrl { to } else if mods.ctrl { word_right(text, caret) } else { next_place(text, caret) }, mods.shift),
+        .Home | .End => {
+            let at = if key == .Home { 0 } else { text.len() }
+            if area && !mods.ctrl {
+                let lines = p.typed_lines(n)
+                let row = p.row_of(lines)
+                at = if key == .Home { lines[row].0 } else { lines[row].1 }
+                // The end of a line that wraps is also the start of the next, so it stops before the space.
+                if key == .End && row + 1 < lines.len() && lines[row + 1].0 == at { at = last_place(text, at) }
+            }
+            p.move_caret(at, mods.shift)
+        }
+        .Up | .Down => {
+            if !area {
+                if (p.doc.dom.attr(n, "type") ?? "") != "number" { return true }
+                let step = p.doc.dom.number(n, "step", 1.0)
+                let v = std.num.parse_f64(text.trim()) ?? 0.0
+                p.set_range_free(n, if key == .Up { v + step } else { v - step })
+                return true
+            }
+            let lines = p.typed_lines(n)
+            let row = p.row_of(lines)
+            if key == .Up && row == 0 { p.move_caret(0, mods.shift); return true }
+            if key == .Down && row + 1 >= lines.len() { p.move_caret(text.len(), mods.shift); return true }
+            let k = p.doc.look(n)
+            let x = p.doc.fonts.text_width(p.doc.face(k), text[lines[row].0..caret].clone(), k.size, k.letter)
+            let to_row = if key == .Up { row - 1 } else { row + 1 }
+            p.move_caret(p.place_in_line(n, text, lines[to_row], x), mods.shift)
+        }
+        .Enter => {
+            if !area || mods.ctrl { return false }
+            p.replace_text(n, from, to, "\n", false)
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// The arrows of a number field. Its limits apply only if it has them.
+fn Page.set_range_free(mut p: Page, n: u32, v: f64) {
+    let at = std.num.min(std.num.max(v, p.doc.dom.number(n, "min", -1000000000000.0)), p.doc.dom.number(n, "max", 1000000000000.0))
+    let text = number_text(std.f64.round(at * 1000000.0) / 1000000.0)
+    p.typing.caret = text.len()
+    p.typing.anchor = text.len()
+    p.change(n, text, false)
+    p.follow_caret()
+}
+
+fn Page.move_caret(mut p: Page, to: u64, select: bool) {
+    p.typing.caret = to
+    if !select { p.typing.anchor = to }
+    p.joined = false
+    p.follow_caret()
+}
+
+/// Enter does what the button of the form would do, which is nothing if it's disabled.
+fn Page.can_submit(p: Page, form: u32) -> bool {
+    for i in 0..p.doc.dom.nodes.len() {
+        let node = p.doc.dom.nodes[i]
+        if node.el != .Button || (p.doc.dom.attr(i.to_u32(), "type") ?? "submit") != "submit" { continue }
+        if p.doc.dom.is_in(i.to_u32(), form) { return !node.disabled }
+    }
+    true
+}

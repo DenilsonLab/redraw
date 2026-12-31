@@ -1,0 +1,533 @@
+/// TrueType fonts: finds the ones installed, reads their outlines and turns them into smooth
+/// letters. Without any font, letters come from the pixel font of `redraw`.
+namespace redraw_ui
+
+/// A font file. `ascii` has the glyph and the width of the most common characters.
+struct Face {
+    data: Vec<u8>
+    units: f32
+    ascent: f32
+    descent: f32
+    x_height: f32
+    glyf: u64
+    loca: u64
+    long_loca: bool
+    glyphs: u64
+    hmtx: u64
+    metrics: u64
+    cmap: u64
+    ascii: Vec<(u32, f32)>
+}
+
+/// A letter as coverage, 0 to 255 per pixel, in `Fonts.ink[from..from + w * h]`. (x, y) goes from
+/// the pen on the baseline to the top left corner.
+@derive(Copy)
+struct Glyph { from: u64, w: i64, h: i64, x: i64, y: i64 }
+
+/// Family names of a `font-family`, resolved to a normal and a bold face.
+struct Family { name: str, plain: u32, bold: u32 }
+
+/// Face 0 is always the pixel font.
+struct Fonts {
+    faces: Vec<Face> = []
+    families: Vec<Family> = []
+    /// Where to look for characters that the chosen face doesn't have.
+    spare: Vec<u32> = []
+    ink: Vec<u8> = []
+    cache: Map<u64, Glyph> = Map.new()
+    area: Vec<f32> = []
+}
+
+/// Only the pixel font. Texts measure the same on every machine, which is good for tests.
+fn Fonts.pixel() -> Fonts { Fonts {} }
+
+priv const SANS: str = "segoeui inter ubuntu ubuntusans notosans dejavusans liberationsans opensans roboto carlito freesans arial"
+priv const SERIF: str = "notoserif dejavuserif liberationserif freeserif timesnewroman times"
+priv const MONO: str = "cascadiamono consola jetbrainsmono ubuntumono notosansmono dejavusansmono liberationmono freemono couriernew cour"
+
+/// Loads what the page needs. `wanted` are the values of `font-family` in its CSS.
+fn Fonts.system(wanted: Vec<str>) -> Fonts needs { std.sys.Fs, std.sys.Env } {
+    let files: Vec<(str, str)> = []
+    let home = std.sys.Env.var("HOME") ?? ""
+    for dir in ["/usr/share/fonts", "/usr/local/share/fonts", "$home/.local/share/fonts", "$home/.fonts", "${std.sys.Env.var("SystemRoot") ?? ""}/Fonts", "${std.sys.Env.var("LOCALAPPDATA") ?? ""}/Microsoft/Windows/Fonts"] { find_fonts(dir, 0, mut files) }
+    let f = Fonts {}
+    let paths: Vec<str> = []
+    let all: Vec<str> = ["sans-serif", "monospace"]
+    for w in wanted { all.push(w.clone()) }
+    for list in all {
+        if f.has_family(list) { continue }
+        let plain = f.load_first(list, false, files, mut paths)
+        let bold = f.load_first(list, true, files, mut paths)
+        f.families.push(Family { name: list.clone(), plain, bold: if bold == 0 { plain } else { bold } })
+    }
+    for name in ["dejavusans", "notosanssymbols2", "freesans", "seguisym"] {
+        let id = f.load(name, false, files, mut paths)
+        if id != 0 { f.spare.push(id) }
+    }
+    f
+}
+
+fn Fonts.has_family(f: Fonts, name: str) -> bool {
+    for x in f.families { if x.name == name { return true } }
+    false
+}
+
+/// Collects (name without spaces, dashes or extension, path) of every .ttf.
+priv fn find_fonts(dir: str, depth: u64, mut out: Vec<(str, str)>) needs { std.sys.Fs } {
+    if depth > 6 { return }
+    let entries = std.sys.Fs.list(dir) catch { _ => { return } }
+    for e in entries {
+        let path = "$dir/${e.name}"
+        let low = std.text.ascii_lower_str(e.name)
+        if low.ends_with(".ttf") {
+            out.push((plain_name(low[0..low.len() - 4].clone()), move path))
+        } else if !low.contains(".") { find_fonts(path, depth + 1, mut out) }
+    }
+}
+
+priv fn plain_name(s: str) -> str {
+    let low = std.text.ascii_lower_str(s)
+    let cut = low.find("[") ?? low.len()
+    low[0..cut].clone().replace(" ", "").replace("-", "").replace("_", "").replace("\"", "").replace("'", "")
+}
+
+fn Fonts.load_first(mut f: Fonts, list: str, bold: bool, files: Vec<(str, str)>, mut paths: Vec<str>) -> u32 needs { std.sys.Fs } {
+    for one in list.split(",") {
+        let name = plain_name(one.trim())
+        let names: Vec<str> = match name {
+            "sansserif" | "systemui" | "uisansserif" => SANS.split(" "),
+            "serif" => SERIF.split(" "),
+            "monospace" | "uimonospace" => MONO.split(" "),
+            _ => { let own: Vec<str> = [name.clone()]; own }
+        }
+        for n in names {
+            let id = f.load(n, bold, files, mut paths)
+            if id != 0 { return id }
+        }
+    }
+    0
+}
+
+/// The face with this name, loading it if needed, or 0.
+fn Fonts.load(mut f: Fonts, name: str, bold: bool, files: Vec<(str, str)>, mut paths: Vec<str>) -> u32 needs { std.sys.Fs } {
+    let ends: [str; 3] = if bold { ["bold", "b", "bd"] } else { ["regular", "", "r"] }
+    for end in ends {
+        let want = "$name$end"
+        for file in files {
+            if file.0 != want { continue }
+            for i in 0..paths.len() { if paths[i] == file.1 { return (i + 1).to_u32() } }
+            let data = std.sys.Fs.read(file.1) catch { _ => { continue } }
+            if Face.read(move data) is .Some(face) {
+                f.faces.push(move face)
+                paths.push(file.1.clone())
+                return f.faces.len().to_u32()
+            }
+        }
+    }
+    0
+}
+
+/// The face for a `font-family` value.
+fn Fonts.face(f: Fonts, family: str, bold: bool) -> u32 {
+    let name = if family.len() == 0 { "sans-serif" } else { family.clone() }
+    for x in f.families { if x.name == name { return if bold { x.bold } else { x.plain } } }
+    if name == "sans-serif" { 0 } else { f.face("sans-serif", bold) }
+}
+
+// Reading past the end gives 0, so a damaged font shows wrong letters instead of stopping.
+@inline priv fn be16(d: Vec<u8>, at: u64) -> u64 {
+    if at + 2 > d.len() { 0 } else { d[at].to_u64() * 256 + d[at + 1].to_u64() }
+}
+@inline priv fn be32(d: Vec<u8>, at: u64) -> u64 { be16(d, at) * 65536 + be16(d, at + 2) }
+@inline priv fn signed16(d: Vec<u8>, at: u64) -> f32 {
+    let v = be16(d, at).to_i64()
+    (if v > 32767 { v - 65536 } else { v }).to_f32()
+}
+
+/// Where a table of the file starts, or 0.
+priv fn table(d: Vec<u8>, name: str) -> u64 {
+    for i in 0..be16(d, 4) {
+        let at = 12 + i * 16
+        if at + 16 > d.len() { return 0 }
+        if d[at] == name.byte(0) && d[at + 1] == name.byte(1) && d[at + 2] == name.byte(2) && d[at + 3] == name.byte(3) { return be32(d, at + 8) }
+    }
+    0
+}
+
+fn Face.read(move data: Vec<u8>) -> Option<Face> {
+    let head = table(data, "head")
+    let hhea = table(data, "hhea")
+    let glyf = table(data, "glyf")
+    let loca = table(data, "loca")
+    let hmtx = table(data, "hmtx")
+    let maxp = table(data, "maxp")
+    let map = table(data, "cmap")
+    if head == 0 || hhea == 0 || glyf == 0 || loca == 0 || hmtx == 0 || map == 0 || maxp == 0 { return .None }
+    // Prefers the table that covers every character (format 12) to the one for the first 65536.
+    let cmap: u64 = 0
+    for i in 0..be16(data, map + 2) {
+        let at = map + be32(data, map + 8 + i * 8)
+        let format = be16(data, at)
+        if format == 12 || (format == 4 && cmap == 0) { cmap = at }
+    }
+    let units = be16(data, head + 18).to_f32()
+    if cmap == 0 || units == 0.0 { return .None }
+    let f = Face {
+        units, ascent: signed16(data, hhea + 4), descent: -signed16(data, hhea + 6), x_height: 0.0,
+        glyf, loca, long_loca: be16(data, head + 50) != 0, glyphs: be16(data, maxp + 4),
+        hmtx, metrics: be16(data, hhea + 34), cmap, ascii: [], data: move data,
+    }
+    if f.metrics == 0 { return .None }
+    for c: u32 in 0..256 {
+        let g = f.find_glyph(c)
+        f.ascii.push((g, f.width(g)))
+    }
+    let (at, end) = f.outline(f.ascii[120].0)
+    if end > at { f.x_height = signed16(f.data, at + 8) }
+    .Some(move f)
+}
+
+/// The glyph of a character, or 0.
+fn Face.find_glyph(f: Face, c: u32) -> u32 {
+    let code = c.to_u64()
+    let at = f.cmap
+    let low: u64 = 0
+    if be16(f.data, at) == 12 {
+        let high = be32(f.data, at + 12)
+        while low < high {
+            let mid = (low + high) / 2
+            let g = at + 16 + mid * 12
+            if code > be32(f.data, g + 4) { low = mid + 1 } else if code < be32(f.data, g) { high = mid } else { return (be32(f.data, g + 8) + code - be32(f.data, g)).to_u32() }
+        }
+        return 0
+    }
+    if code > 0xffff { return 0 }
+    let count = be16(f.data, at + 6) / 2
+    let high = count
+    while low < high {
+        let mid = (low + high) / 2
+        if code > be16(f.data, at + 14 + mid * 2) { low = mid + 1 } else { high = mid }
+    }
+    let start_at = at + 16 + count * 2 + low * 2
+    let start = be16(f.data, start_at)
+    if low >= count || code < start { return 0 }
+    let delta = be16(f.data, start_at + count * 2)
+    let range_at = start_at + count * 4
+    let range = be16(f.data, range_at)
+    if range == 0 { return ((code + delta) & 0xffff).to_u32() }
+    let g = be16(f.data, range_at + range + (code - start) * 2)
+    if g == 0 { 0 } else { ((g + delta) & 0xffff).to_u32() }
+}
+
+/// The advance width of a glyph, as a fraction of the font size.
+fn Face.width(f: Face, g: u32) -> f32 {
+    let i = std.num.min(g.to_u64(), f.metrics - 1)
+    be16(f.data, f.hmtx + i * 4).to_f32() / f.units
+}
+
+/// Where the outline of a glyph starts and ends in the file.
+fn Face.outline(f: Face, g: u32) -> (u64, u64) {
+    let i = g.to_u64()
+    if i >= f.glyphs { return (0, 0) }
+    if f.long_loca { return (f.glyf + be32(f.data, f.loca + i * 4), f.glyf + be32(f.data, f.loca + i * 4 + 4)) }
+    (f.glyf + be16(f.data, f.loca + i * 2) * 2, f.glyf + be16(f.data, f.loca + i * 2 + 2) * 2)
+}
+
+/// The face that has a character, with its glyph. Falls back to the spare faces.
+fn Fonts.find(f: Fonts, face: u32, c: u32) -> (u32, u32) {
+    if face == 0 { return (0, 0) }
+    let own = f.faces[(face - 1).to_u64()]
+    let g = if c < 256 { own.ascii[c.to_u64()].0 } else { own.find_glyph(c) }
+    if g != 0 || c <= ' ' { return (face, g) }
+    for s in f.spare {
+        let other = f.faces[(s - 1).to_u64()].find_glyph(c)
+        if other != 0 { return (s, other) }
+    }
+    (face, 0)
+}
+
+/// Font pixels are this many device pixels wide.
+@inline priv fn pixel_scale(size: f32) -> i64 { std.num.max(std.f32.round(size / 10.0).to_i64(), 1i64) }
+
+/// How far the pen moves after a character.
+fn Fonts.advance(f: Fonts, face: u32, c: u32, size: f32) -> f32 {
+    if face == 0 { return (redraw.CHAR_W * pixel_scale(size)).to_f32() }
+    let own = f.faces[(face - 1).to_u64()]
+    if c < 256 && own.ascii[c.to_u64()].0 != 0 { return own.ascii[c.to_u64()].1 * size }
+    let (from, g) = f.find(face, c)
+    f.faces[(from - 1).to_u64()].width(g) * size
+}
+
+fn Fonts.text_width(f: Fonts, face: u32, text: str, size: f32, letter: f32) -> f32 {
+    let w: f32 = 0.0
+    for c in text.chars() { w += f.advance(face, c, size) + letter }
+    w
+}
+
+/// Height above and below the baseline.
+fn Fonts.heights(f: Fonts, face: u32, size: f32) -> (f32, f32) {
+    if face == 0 {
+        let s = pixel_scale(size).to_f32()
+        return (9.0 * s, 2.0 * s)
+    }
+    let own = f.faces[(face - 1).to_u64()]
+    (own.ascent / own.units * size, own.descent / own.units * size)
+}
+
+/// The picture of a character. `shift` moves it 0 to 3 quarters of a pixel to the right.
+fn Fonts.glyph(mut f: Fonts, face: u32, c: u32, size: f32, italic: bool, shift: u32) -> Glyph {
+    let key = (((((face.to_u64() << 1) | (if italic { 1u64 } else { 0 })) << 12) | (std.num.min(size, 1000.0f32) * 4.0).to_u64()) << 23) | ((shift & 3).to_u64() << 21) | c.to_u64()
+    if f.cache.lookup(key) is .Some(g) { return g }
+    let g = if face == 0 { f.pixel_glyph(c, size) } else { f.draw(face, c, size, italic, shift.to_f32() / 4.0) }
+    f.cache.insert(key, g)
+    g
+}
+
+fn Fonts.pixel_glyph(mut f: Fonts, c: u32, size: f32) -> Glyph {
+    let s = pixel_scale(size)
+    let shape = redraw.glyph(if c == 0xa0 { ' ' } else { c })
+    let from = f.ink.len()
+    for y: i64 in 0..9 * s {
+        let row = (y / s).to_u64()
+        let bits = if row < 2 { (shape.mark >> ((1 - row) * 5)) & 31 } else { (shape.bits >> ((8 - row) * 5)) & 31 }
+        for x: i64 in 0..5 * s {
+            f.ink.push(if ((bits >> (4 - x / s).to_u64()) & 1) == 1 { 255 } else { 0 })
+        }
+    }
+    Glyph { from, w: 5 * s, h: 9 * s, x: 0, y: -9 * s }
+}
+
+@derive(Copy) struct Point { x: f32, y: f32, on: bool }
+
+/// A transform from font units, y up, to pixels, y down.
+@derive(Copy) struct Place { xx: f32, xy: f32, yx: f32, yy: f32, x: f32, y: f32 }
+
+fn Place.apply(p: Place, x: f32, y: f32, on: bool) -> Point {
+    Point { x: p.xx * x + p.xy * y + p.x, y: p.yx * x + p.yy * y + p.y, on }
+}
+
+fn Fonts.draw(mut f: Fonts, face: u32, c: u32, size: f32, italic: bool, shift: f32) -> Glyph {
+    let none = Glyph { from: 0, w: 0, h: 0, x: 0, y: 0 }
+    let (from_face, g) = f.find(face, c)
+    let own = f.faces[(from_face - 1).to_u64()]
+    let k = size / own.units
+    // Stretches a little so that lowercase letters end exactly on a pixel. They look much sharper.
+    let tall = own.x_height * k
+    let ky = if tall >= 2.0 { k * std.f32.round(tall) / tall } else { k }
+    let lines: Vec<(Point, Point)> = []
+    own.trace(g, Place { xx: k, xy: if italic { k * 0.2 } else { 0.0 }, yx: 0.0, yy: -ky, x: shift, y: 0.0 }, 0, mut lines)
+    if lines.len() == 0 { return none }
+    let left = lines[0].0.x
+    let right = left
+    let top = lines[0].0.y
+    let bottom = top
+    for l in lines {
+        left = std.num.min(left, std.num.min(l.0.x, l.1.x))
+        right = std.num.max(right, std.num.max(l.0.x, l.1.x))
+        top = std.num.min(top, std.num.min(l.0.y, l.1.y))
+        bottom = std.num.max(bottom, std.num.max(l.0.y, l.1.y))
+    }
+    let x = std.f32.floor(left)
+    let y = std.f32.floor(top)
+    let w = (std.f32.ceil(right) - x).to_u64() + 1
+    let h = (std.f32.ceil(bottom) - y).to_u64()
+    if w > 4000 || h > 4000 { return none }
+    f.area = Vec.filled(w * h + 2, 0.0f32)
+    for l in lines { cover(mut f.area, w, l.0.x - x, l.0.y - y, l.1.x - x, l.1.y - y) }
+    let from = f.ink.len()
+    let sum: f32 = 0.0
+    for i in 0..w * h {
+        if i % w == 0 { sum = 0.0 }
+        sum += f.area[i]
+        let a = std.num.min(std.f32.abs(sum), 1.0f32)
+        // Smooth edges look too thin without a push.
+        f.ink.push(((a + a * (1.0 - a) * 0.3) * 255.0 + 0.5).to_u8())
+    }
+    Glyph { from, w: w.to_i64(), h: h.to_i64(), x: x.to_i64(), y: y.to_i64() }
+}
+
+/// Adds the straight pieces of the outline of a glyph.
+fn Face.trace(f: Face, g: u32, place: Place, depth: u64, mut out: Vec<(Point, Point)>) {
+    let (start, end) = f.outline(g)
+    if end <= start + 10 || end > f.data.len() || depth > 5 { return }
+    let contours = be16(f.data, start)
+    if contours > 32767 {
+        f.trace_parts(start + 10, place, depth, mut out)
+        return
+    }
+    if contours == 0 { return }
+    let ends = start + 10
+    let count = be16(f.data, ends + contours * 2 - 2) + 1
+    let at = ends + contours * 2 + 2 + be16(f.data, ends + contours * 2)
+    let flags: Vec<u8> = []
+    while flags.len() < count {
+        if at + 1 >= end { return }
+        let flag = f.data[at]
+        at += 1
+        flags.push(flag)
+        if (flag & 8) != 0 {
+            for _i: u8 in 0..f.data[at] { flags.push(flag) }
+            at += 1
+        }
+    }
+    let xs = read_deltas(f.data, flags, count, mut at, 2, 16)
+    let ys = read_deltas(f.data, flags, count, mut at, 4, 32)
+    let from: u64 = 0
+    for i in 0..contours {
+        let to = be16(f.data, ends + i * 2) + 1
+        if to > count || to < from { return }
+        if to >= from + 2 {
+            let points: Vec<Point> = [place.apply(xs[j], ys[j], (flags[j] & 1) != 0) for j in from..to]
+            trace_contour(points, mut out)
+        }
+        from = to
+    }
+}
+
+/// Coordinates come as differences: one byte with its sign in a flag, two bytes, or "the same".
+priv fn read_deltas(d: Vec<u8>, flags: Vec<u8>, count: u64, mut at: u64, short: u8, same: u8) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(count)
+    let v: f32 = 0.0
+    for i in 0..count {
+        let flag = flags[i]
+        if (flag & short) != 0 {
+            let n: f32 = if at < d.len() { d[at].to_f32() } else { 0.0 }
+            v += if (flag & same) != 0 { n } else { -n }
+            at += 1
+        } else if (flag & same) == 0 {
+            v += signed16(d, at)
+            at += 2
+        }
+        out.push(v)
+    }
+    out
+}
+
+/// A glyph made of other glyphs, such as a letter and its accent.
+fn Face.trace_parts(f: Face, from: u64, place: Place, depth: u64, mut out: Vec<(Point, Point)>) {
+    let at = from
+    for _part: u64 in 0..16 {
+        let flags = be16(f.data, at)
+        let g = be16(f.data, at + 2).to_u32()
+        let dx: f32 = 0.0
+        let dy: f32 = 0.0
+        if (flags & 1) != 0 {
+            dx = signed16(f.data, at + 4)
+            dy = signed16(f.data, at + 6)
+            at += 8
+        } else {
+            let both = be16(f.data, at + 4).to_i64()
+            let a = both / 256
+            let b = both % 256
+            dx = (if a > 127 { a - 256 } else { a }).to_f32()
+            dy = (if b > 127 { b - 256 } else { b }).to_f32()
+            at += 6
+        }
+        let m: [f32; 4] = [1.0, 0.0, 0.0, 1.0]
+        if (flags & 8) != 0 {
+            m[0] = signed16(f.data, at) / 16384.0
+            m[3] = m[0]
+            at += 2
+        } else if (flags & 0x40) != 0 {
+            m[0] = signed16(f.data, at) / 16384.0
+            m[3] = signed16(f.data, at + 2) / 16384.0
+            at += 4
+        } else if (flags & 0x80) != 0 {
+            for i: u64 in 0..4 { m[i] = signed16(f.data, at + i * 2) / 16384.0 }
+            at += 8
+        }
+        let origin = place.apply(dx, dy, true)
+        let inner = Place {
+            xx: place.xx * m[0] + place.xy * m[1], xy: place.xx * m[2] + place.xy * m[3],
+            yx: place.yx * m[0] + place.yy * m[1], yy: place.yx * m[2] + place.yy * m[3],
+            x: origin.x, y: origin.y,
+        }
+        f.trace(g, inner, depth + 1, mut out)
+        if (flags & 0x20) == 0 { return }
+    }
+}
+
+priv fn middle(a: Point, b: Point) -> Point { Point { x: (a.x + b.x) / 2.0, y: (a.y + b.y) / 2.0, on: true } }
+
+/// Points that are not on the curve bend it. Between two of those there is one implied on it.
+priv fn trace_contour(p: Vec<Point>, mut out: Vec<(Point, Point)>) {
+    let n = p.len()
+    let start = if p[0].on { p[0] } else if p[n - 1].on { p[n - 1] } else { middle(p[0], p[n - 1]) }
+    let pen = start
+    let bend: Option<Point> = .None
+    for i in 0..n + 1 {
+        let q = if i < n { p[i] } else { start }
+        if q.on {
+            if bend is .Some(b) { curve(pen, b, q, mut out) } else { out.push((pen, q)) }
+            pen = q
+            bend = .None
+        } else {
+            if bend is .Some(b) {
+                let m = middle(b, q)
+                curve(pen, b, m, mut out)
+                pen = m
+            }
+            bend = .Some(q)
+        }
+    }
+}
+
+priv fn curve(a: Point, b: Point, c: Point, mut out: Vec<(Point, Point)>) {
+    // How far the curve gets from a straight line decides the number of pieces.
+    let off = std.f32.abs(a.x - 2.0 * b.x + c.x) + std.f32.abs(a.y - 2.0 * b.y + c.y)
+    let n = std.num.min(1 + std.f32.sqrt(off * 2.0).to_u64(), 32u64)
+    let last = a
+    for i in 1..n + 1 {
+        let t = i.to_f32() / n.to_f32()
+        let u = 1.0 - t
+        let q = Point { x: u * u * a.x + 2.0 * u * t * b.x + t * t * c.x, y: u * u * a.y + 2.0 * u * t * b.y + t * t * c.y, on: true }
+        out.push((last, q))
+        last = q
+    }
+}
+
+/// Adds the exact area that a line leaves on its right. Each number is a change from the pixel on
+/// the left, so adding up a row gives the coverage of every pixel in it.
+priv fn cover(mut area: Vec<f32>, w: u64, ax: f32, ay: f32, bx: f32, by: f32) {
+    if ay == by { return }
+    let sign: f32 = if ay < by { 1.0 } else { -1.0 }
+    let (x, y0, x_end, y1) = if ay < by { (ax, ay, bx, by) } else { (bx, by, ax, ay) }
+    let slope = (x_end - x) / (y1 - y0)
+    let last_row = std.f32.ceil(y1).to_u64()
+    for row in y0.to_u64()..last_row {
+        let line = row * w
+        let top = row.to_f32()
+        let dy = std.num.min(top + 1.0, y1) - std.num.max(top, y0)
+        let next = x + slope * dy
+        let d = dy * sign
+        let left = std.num.max(std.num.min(x, next), 0.0f32)
+        let right = std.num.max(std.num.max(x, next), 0.0f32)
+        let first = std.f32.floor(left)
+        let i = first.to_u64()
+        let end = std.f32.ceil(right)
+        let j = end.to_u64()
+        if j <= i + 1 {
+            let inside = (left + right) / 2.0 - first
+            area[line + i] += d - d * inside
+            area[line + i + 1] += d * inside
+        } else {
+            let s = 1.0 / (right - left)
+            let from_left = left - first
+            let a0 = 0.5 * s * (1.0 - from_left) * (1.0 - from_left)
+            let into_last = right - end + 1.0
+            let am = 0.5 * s * into_last * into_last
+            area[line + i] += d * a0
+            if j == i + 2 {
+                area[line + i + 1] += d * (1.0 - a0 - am)
+            } else {
+                let a1 = s * (1.5 - from_left)
+                area[line + i + 1] += d * (a1 - a0)
+                for k in i + 2..j - 1 { area[line + k] += d * s }
+                let a2 = a1 + (j - i - 3).to_f32() * s
+                area[line + j - 1] += d * (1.0 - a2 - am)
+            }
+            area[line + j] += d * am
+        }
+        x = next
+    }
+}

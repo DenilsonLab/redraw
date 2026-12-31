@@ -1,0 +1,447 @@
+/// A window on Linux. Speaks the X11 protocol straight through the socket of the display, so it
+/// needs no library. On Wayland it goes through XWayland, which desktops bring along.
+namespace redraw_ui
+
+struct Screen {
+    fd: std.os.Fd
+    poller: std.sys.Poller
+    rx: std.bytes.Bytes
+    /// How much of `rx` has been read.
+    used: u64 = 0
+    tx: std.bytes.Bytes
+    next_id: u32
+    root: u32
+    visual: u32
+    depth: u8
+    window: u32 = 0
+    gc: u32 = 0
+    scale: f32 = 1.0
+    keys: Keyboard = Keyboard {}
+    cursors: Vec<(Cursor, u32)> = []
+    cursor: Cursor = .Default
+    /// Events that arrived while waiting for an answer.
+    queue: Vec<Vec<u8>> = []
+    atom: Atoms = Atoms {}
+    /// The text this program put in the clipboard, if it still owns it.
+    clip: Option<str> = .None
+    /// A long paste arriving in parts.
+    parts: Option<std.bytes.Bytes> = .None
+    last_click: Click = Click {}
+    broken: bool = false
+}
+
+@derive(Copy)
+struct Atoms { protocols: u32 = 0, delete: u32 = 0, ping: u32 = 0, name: u32 = 0, utf8: u32 = 0, clipboard: u32 = 0, targets: u32 = 0, paste: u32 = 0, incr: u32 = 0 }
+
+@inline priv fn le16(d: [u8], at: u64) -> u32 { if at + 2 > d.len { 0 } else { d[at].to_u32() | (d[at + 1].to_u32() << 8) } }
+@inline priv fn le32(d: [u8], at: u64) -> u32 { le16(d, at) | (le16(d, at + 2) << 16) }
+@inline priv fn signed(v: u32) -> i64 { if v > 32767 { v.to_i64() - 65536 } else { v.to_i64() } }
+
+/// The cookies that let this user open the display: (name, data).
+priv fn cookies(number: str) -> Vec<(str, Vec<u8>)> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<(str, Vec<u8>)> = []
+    let path = std.sys.Env.var("XAUTHORITY") ?? ""
+    if path.len() == 0 { path = "${std.sys.Env.var("HOME") ?? ""}/.Xauthority" }
+    let file: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    if file is .Some(d) {
+        let at: u64 = 0
+        while at + 4 <= d.len() {
+            at += 2
+            let fields: Vec<Vec<u8>> = []
+            for _i: u8 in 0..4 {
+                let len = be16(d, at)
+                let end = std.num.min(at + 2 + len, d.len())
+                fields.push(d.view_of()[std.num.min(at + 2, end)..end].to_vec())
+                at = end
+            }
+            let for_display = std.sys.decode_utf8_lossy(fields[1])
+            let name = std.sys.decode_utf8_lossy(fields[2])
+            if (for_display == number || for_display.len() == 0) && name == "MIT-MAGIC-COOKIE-1" { out.push((name, fields[3].clone())) }
+        }
+    }
+    // Some displays let everyone in.
+    out.push(("", []))
+    out
+}
+
+priv fn pad(n: u64) -> u64 { (4 - n % 4) % 4 }
+
+/// Connects to the display and opens a window, or says why it can't.
+fn Screen.open(title: str, w: i64, h: i64) -> Result<Screen, str> needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env } {
+    let display = std.sys.Env.var("DISPLAY") ?? ""
+    if display.len() == 0 { return .Err("There is no display: the DISPLAY variable is empty. A desktop session is needed.") }
+    let colon = display.find(":") ?? display.len()
+    let host = display[0..colon].clone()
+    if colon == display.len() || (host.len() > 0 && host != "unix") { return .Err("The display \"$display\" is not on this computer. Only local displays such as :0 are supported.") }
+    let number = display[colon + 1..display.len()].clone().split(".")[0].clone()
+    let why = "The display $display refused the connection."
+    for cookie in cookies(number) {
+        let fd = std.sys.Unix.connect("/tmp/.X11-unix/X$number") catch { _ => { return .Err("Can't connect to the display $display.") } }
+        let hello = std.bytes.Bytes.new()
+        hello.push_byte('l')
+        hello.push_byte(0)
+        hello.push_u16_le(11)
+        hello.push_u16_le(0)
+        hello.push_u16_le(cookie.0.len().to_u16())
+        hello.push_u16_le(cookie.1.len().to_u16())
+        hello.push_u16_le(0)
+        hello.push_str(cookie.0)
+        for _i in 0..pad(cookie.0.len()) { hello.push_byte(0) }
+        hello.push_bytes(cookie.1)
+        for _i in 0..pad(cookie.1.len()) { hello.push_byte(0) }
+        let got = std.bytes.Bytes.new()
+        let ok = try {
+            std.sys.Net.send(fd, hello)?
+            while got.len() < 8 || got.len() < 8 + le16(got, 6).to_u64() * 4 {
+                if std.sys.Net.recv_upto(fd, mut got, 65536)? == 0 { break }
+            }
+            true
+        } catch { _ => false }
+        if !ok || got.len() < 40 || got.byte(0) != 1 {
+            if got.len() > 8 && got.byte(0) == 0 { why = std.sys.decode_utf8_lossy(got.view_range(8, std.num.min(8 + got.byte(1).to_u64(), got.len())).to_vec()).trim() }
+            std.sys.Net.close_quiet(move fd)
+            continue
+        }
+        let screen = 40 + le16(got, 24).to_u64() + pad(le16(got, 24).to_u64()) + got.byte(29).to_u64() * 8
+        let depth: u8 = if screen + 40 <= got.len() { got.byte(screen + 38) } else { 0 }
+        if depth != 24 && depth != 32 {
+            std.sys.Net.close_quiet(move fd)
+            return .Err("The display uses $depth bits per pixel. Only 24 and 32 are supported.")
+        }
+        let poller = std.sys.Poll.open() catch { _ => { std.sys.Net.close_quiet(move fd); return .Err("Can't wait for events.") } }
+        let s = Screen {
+            next_id: le32(got, 12), root: le32(got, screen), visual: le32(got, screen + 32), depth,
+            fd: move fd, poller: move poller, rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new(),
+        }
+        let first = got.byte(34).to_u32()
+        let last = got.byte(35).to_u32()
+        let _ = try std.sys.Poll.register(mut s.poller, s.fd.borrow().raw_fd(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))
+        s.read_keyboard(first, last)
+        s.read_scale()
+        s.create(title, whole(w.to_f32() * s.scale), whole(h.to_f32() * s.scale))
+        if s.broken { s.close(); return .Err("The display closed the connection.") }
+        return .Ok(move s)
+    }
+    .Err(move why)
+}
+
+fn Screen.close(move s: Screen) needs { std.sys.Net, std.sys.Poll } {
+    let Screen { fd, poller, .. } = move s
+    let _ = try std.sys.Poll.close(mut poller)
+    std.sys.Net.close_quiet(move fd)
+}
+
+fn Screen.id(mut s: Screen) -> u32 { s.next_id += 1; s.next_id - 1 }
+
+/// Starts a request: its code, a byte of data and its length in words.
+fn Screen.ask(mut s: Screen, code: u8, data: u8, words: u64) {
+    s.tx.push_byte(code)
+    s.tx.push_byte(data)
+    s.tx.push_u16_le(words.to_u16())
+}
+
+fn Screen.words(mut s: Screen, list: [u32]) { for w in list { s.tx.push_u32_le(w) } }
+
+fn Screen.chars(mut s: Screen, text: str) {
+    s.tx.push_str(text)
+    for _i in 0..pad(text.len()) { s.tx.push_byte(0) }
+}
+
+fn Screen.flush(mut s: Screen) needs { std.sys.Net } {
+    if s.tx.len() == 0 { return }
+    let ok = try { std.sys.Net.send(s.fd, s.tx)?; true } catch { _ => false }
+    if !ok { s.broken = true }
+    s.tx.clear()
+}
+
+/// Takes the next message out of what has been received, if it's complete.
+fn Screen.message(mut s: Screen) -> Option<Vec<u8>> {
+    let left = s.rx.len() - s.used
+    if left < 32 { return .None }
+    let kind = s.rx.byte(s.used) & 127
+    // Answers and generic events can be longer.
+    let len: u64 = if kind == 1 || kind == 35 { 32 + le32(s.rx, s.used + 4).to_u64() * 4 } else { 32 }
+    if left < len { return .None }
+    let out = s.rx.view_range(s.used, s.used + len).to_vec()
+    s.used += len
+    if s.used == s.rx.len() { s.rx.clear(); s.used = 0 } else if s.used > 1000000 { s.rx.consume(s.used); s.used = 0 }
+    .Some(move out)
+}
+
+fn Screen.receive(mut s: Screen) needs { std.sys.Net } {
+    let n = std.sys.Net.recv_upto(s.fd, mut s.rx, 262144) catch { _ => 0 }
+    if n == 0 { s.broken = true }
+}
+
+/// Waits for the answer to the last request. An empty one means that it failed.
+fn Screen.answer(mut s: Screen) -> Vec<u8> needs { std.sys.Net } {
+    s.flush()
+    while !s.broken {
+        if s.message() is .Some(m) {
+            if m[0] == 1 { return move m }
+            if m[0] == 0 { return [] }
+            s.queue.push(move m)
+            continue
+        }
+        s.receive()
+    }
+    []
+}
+
+fn Screen.intern(mut s: Screen, name: str) -> u32 needs { std.sys.Net } {
+    s.ask(16, 0, 2 + (name.len() + 3) / 4)
+    s.tx.push_u16_le(name.len().to_u16())
+    s.tx.push_u16_le(0)
+    s.chars(name)
+    le32(s.answer(), 8)
+}
+
+fn Screen.set_text(mut s: Screen, property: u32, kind: u32, text: str) {
+    s.ask(18, 0, 6 + (text.len() + 3) / 4)
+    s.words([s.window, property, kind, 8, text.len().to_u32()])
+    s.chars(text)
+}
+
+fn Screen.set_title(mut s: Screen, title: str) {
+    s.set_text(39, 31, title)
+    s.set_text(s.atom.name, s.atom.utf8, title)
+}
+
+fn Screen.read_keyboard(mut s: Screen, first: u32, last: u32) needs { std.sys.Net } {
+    s.ask(101, 0, 2)
+    s.tx.push_byte(first.to_u8())
+    s.tx.push_byte((last - first + 1).to_u8())
+    s.tx.push_u16_le(0)
+    let a = s.answer()
+    if a.len() < 32 { return }
+    let syms: Vec<u32> = [le32(a, 32 + i * 4) for i in 0..(a.len() - 32) / 4]
+    s.keys = Keyboard { first, per: std.num.max(a[1].to_u32(), 1u32), syms: move syms }
+}
+
+/// Desktops publish the size of letters as `Xft.dpi` among the resources of the display.
+fn Screen.read_scale(mut s: Screen) needs { std.sys.Net, std.sys.Env } {
+    let asked: Option<f64> = try std.num.parse_f64(std.sys.Env.var("REDRAW_UI_SCALE") ?? "")
+    if asked is .Some(k) { s.scale = std.f64.clamp(k, 0.5, 4.0).to_f32(); return }
+    s.ask(20, 0, 6)
+    s.words([s.root, 23, 31, 0, 100000])
+    let a = s.answer()
+    if a.len() <= 32 { return }
+    let text = std.sys.decode_utf8_lossy(a.view_of()[32..std.num.min(32 + le32(a, 16).to_u64(), a.len())].to_vec())
+    for line in text.split("\n") {
+        if !line.starts_with("Xft.dpi:") { continue }
+        let dpi = std.num.parse_f64(line[8..line.len()].trim()) ?? 96.0
+        s.scale = (std.f64.round(std.f64.clamp(dpi / 96.0, 1.0, 4.0) * 4.0) / 4.0).to_f32()
+    }
+}
+
+fn Screen.create(mut s: Screen, title: str, w: i64, h: i64) needs { std.sys.Net } {
+    s.atom = Atoms {
+        protocols: s.intern("WM_PROTOCOLS"), delete: s.intern("WM_DELETE_WINDOW"), ping: s.intern("_NET_WM_PING"), name: s.intern("_NET_WM_NAME"), utf8: s.intern("UTF8_STRING"),
+        clipboard: s.intern("CLIPBOARD"), targets: s.intern("TARGETS"), paste: s.intern("REDRAW_PASTE"), incr: s.intern("INCR"),
+    }
+    s.window = s.id()
+    s.gc = s.id()
+    s.ask(1, s.depth, 11)
+    s.words([s.window, s.root, 0])
+    s.tx.push_u16_le(std.num.min(w, 30000i64).to_u16())
+    s.tx.push_u16_le(std.num.min(h, 30000i64).to_u16())
+    s.tx.push_u16_le(0)
+    s.tx.push_u16_le(1)
+    // No background, so resizing doesn't flash. The old picture stays at the top left. The events:
+    // keys, buttons, motion, leaving, exposure, size, focus and properties.
+    s.words([s.visual, 0x0811, 0, 1, 0x62804d])
+    s.tx.put_u32_le(s.tx.len() - 4, 1 | 4 | 8 | 0x20 | 0x40 | 0x8000 | 0x20000 | 0x200000 | 0x400000)
+    s.ask(55, 0, 4)
+    s.words([s.gc, s.window, 0])
+    s.set_title(title)
+    s.ask(18, 0, 8)
+    s.words([s.window, s.atom.protocols, 4, 32, 2, s.atom.delete, s.atom.ping])
+    // The class groups the windows of a program in the task bar.
+    s.set_text(67, 31, "$title\0$title\0")
+    s.ask(8, 0, 2)
+    s.words([s.window])
+    s.flush()
+}
+
+/// Shows an area of a canvas.
+fn Screen.show(mut s: Screen, c: Canvas, area: Area) needs { std.sys.Net } {
+    let a = area.meet(c.all())
+    if a.is_empty() { return }
+    let w = (a.x1 - a.x0).to_u64()
+    // A request holds up to 65535 words.
+    let rows = std.num.max(65000 / w, 1u64).to_i64()
+    let y = a.y0
+    while y < a.y1 {
+        let h = std.num.min(rows, a.y1 - y)
+        s.ask(72, 2, 6 + w * h.to_u64())
+        s.words([s.window, s.gc])
+        s.tx.push_u16_le(w.to_u16())
+        s.tx.push_u16_le(h.to_u16())
+        s.tx.push_u16_le(a.x0.to_u16())
+        s.tx.push_u16_le(y.to_u16())
+        s.tx.push_byte(0)
+        s.tx.push_byte(s.depth)
+        s.tx.push_u16_le(0)
+        for row in y..y + h {
+            let from = (row * c.size.w + a.x0).to_u64()
+            for i in from..from + w {
+                // Red and blue go the other way around.
+                let p = c.px[i]
+                s.tx.push_u32_le(0xff000000 | (p & 0xff00) | ((p & 255) << 16) | ((p >> 16) & 255))
+            }
+        }
+        s.flush()
+        y += h
+    }
+}
+
+fn Screen.set_cursor(mut s: Screen, cursor: Cursor) {
+    if s.cursor == cursor { return }
+    s.cursor = cursor
+    let id: u32 = 0
+    for c in s.cursors { if c.0 == cursor { id = c.1 } }
+    if id == 0 {
+        let font = s.id()
+        id = s.id()
+        s.ask(45, 0, 5)
+        s.words([font, 6])
+        s.chars("cursor")
+        // Places of the shapes in the standard cursor font.
+        let shape: u32 = match cursor { .Default => 68, .Pointer => 60, .Text => 152, .Move => 52, .ResizeX => 108, .ResizeY => 116, .Wait => 150, .Blocked => 0 }
+        s.ask(94, 0, 8)
+        s.words([id, font, font, shape | ((shape + 1) << 16), 0, 0xffff0000, 0xffffffff])
+        s.cursors.push((cursor, id))
+    }
+    s.ask(2, 0, 4)
+    s.words([s.window, 0x4000, id])
+}
+
+fn Screen.copy_text(mut s: Screen, text: str) {
+    s.clip = .Some(text.clone())
+    s.ask(22, 0, 4)
+    s.words([s.window, s.atom.clipboard, 0])
+}
+
+/// Asks for the clipboard. It arrives later as `Paste`.
+fn Screen.ask_paste(mut s: Screen, mut out: Vec<Happening>) {
+    if s.clip is .Some(text) { out.push(.Paste(text.clone())); return }
+    s.ask(24, 0, 6)
+    s.words([s.window, s.atom.clipboard, s.atom.utf8, s.atom.paste, 0])
+}
+
+/// Waits up to `ms` for something to happen, or forever.
+fn Screen.wait(mut s: Screen, ms: Option<u64>) -> Vec<Happening> needs { std.sys.Net, std.sys.Poll } {
+    s.flush()
+    let out: Vec<Happening> = []
+    if s.queue.len() == 0 && s.rx.len() - s.used < 32 {
+        let ready: Vec<std.sys.PollEvent> = []
+        let limit: Option<u64> = match ms { .Some(n) => .Some(n * 1000000), .None => .None }
+        let n = std.sys.Poll.wait(mut s.poller, mut ready, limit) catch { _ => 1 }
+        if n == 0 { return move out }
+        s.receive()
+    }
+    while true {
+        for m in std.mem.replace(mut s.queue, []) { s.handle(m, mut out) }
+        let next = s.message()
+        if next is .Some(m) { s.handle(m, mut out) } else if s.queue.len() == 0 { break }
+    }
+    if s.broken { out.push(.Close) }
+    out
+}
+
+fn Screen.handle(mut s: Screen, m: Vec<u8>, mut out: Vec<Happening>) needs { std.sys.Net } {
+    let x = signed(le16(m, 24))
+    let y = signed(le16(m, 26))
+    let state = le16(m, 28)
+    let code = m[1].to_u32()
+    match m[0] & 127 {
+        2 => match s.keys.press(code, state) {
+            .Nothing => {}
+            .Text(t) => out.push(.Text(move t)),
+            .Special { key, mods } => out.push(.Press { key, mods }),
+        },
+        4 => {
+            let sideways = (state & 1) != 0
+            match code {
+                1 => {
+                    let clicks = s.last_click.next(le32(m, 4), 400, x, y)
+                    out.push(.Down { x, y, clicks, shift: (state & 1) != 0 })
+                }
+                4 | 5 => { let d: f32 = if code == 4 { -1.0 } else { 1.0 }; out.push(.Wheel { x, y, dx: if sideways { d } else { 0.0 }, dy: if sideways { 0.0 } else { d } }) }
+                6 | 7 => out.push(.Wheel { x, y, dx: if code == 6 { -1.0 } else { 1.0 }, dy: 0.0 }),
+                _ => {}
+            }
+        }
+        5 => if code == 1 { out.push(.Up { x, y }) },
+        6 => {
+            // Only the last of several moves matters.
+            if out.len() > 0 && out[out.len() - 1] is .Move { .. } { out.truncate(out.len() - 1) }
+            out.push(.Move { x, y })
+        }
+        8 => if code != 2 { out.push(.Leave) },
+        12 => out.push(.Expose),
+        22 => out.push(.Resize { w: le16(m, 20).to_i64(), h: le16(m, 22).to_i64() }),
+        28 => if le32(m, 8) == s.atom.paste && m[16] == 0 && s.parts.is_some() { s.take_paste(mut out) },
+        29 => s.clip = .None,
+        30 => s.give_clip(m),
+        31 => if le32(m, 20) != 0 { s.take_paste(mut out) },
+        33 => {
+            if le32(m, 8) != s.atom.protocols { return }
+            if le32(m, 12) == s.atom.delete { out.push(.Close) }
+            if le32(m, 12) == s.atom.ping {
+                s.ask(25, 0, 11)
+                s.words([s.root, 0x180000])
+                s.tx.push_bytes(m.view_of()[0..4])
+                s.words([s.root])
+                s.tx.push_bytes(m.view_of()[8..32])
+            }
+        }
+        34 => if m[4] == 1 { s.read_keyboard(s.keys.first, s.keys.first + (s.keys.syms.len().to_u32() / s.keys.per) - 1) },
+        _ => {}
+    }
+}
+
+/// Reads the text that another program left in our property.
+fn Screen.take_paste(mut s: Screen, mut out: Vec<Happening>) needs { std.sys.Net } {
+    s.ask(20, 1, 6)
+    s.words([s.window, s.atom.paste, 0, 0, 0x3ffffff])
+    let a = s.answer()
+    if a.len() < 32 { return }
+    // Long texts come in parts, and an empty one ends them.
+    if le32(a, 8) == s.atom.incr { s.parts = .Some(std.bytes.Bytes.new()); return }
+    let part = a.view_of()[32..std.num.min(32 + le32(a, 16).to_u64(), a.len())].to_vec()
+    if std.mem.replace(mut s.parts, .None) is .Some(before) {
+        let all = before
+        if part.len() > 0 { all.push_bytes(part); s.parts = .Some(move all); return }
+        out.push(.Paste(std.sys.decode_utf8_lossy(all.view_of().to_vec())))
+        return
+    }
+    out.push(.Paste(std.sys.decode_utf8_lossy(part)))
+}
+
+/// Another program wants the clipboard.
+fn Screen.give_clip(mut s: Screen, m: Vec<u8>) {
+    let who = le32(m, 12)
+    let target = le32(m, 20)
+    let property = if le32(m, 24) == 0 { target } else { le32(m, 24) }
+    let text = s.clip.clone() ?? ""
+    let ok = true
+    if target == s.atom.targets {
+        s.ask(18, 0, 9)
+        s.words([who, property, 4, 32, 3, s.atom.targets, s.atom.utf8, 31])
+    } else if target == s.atom.utf8 || target == 31 {
+        // In chunks, because a request has a limit.
+        let from: u64 = 0
+        while from < text.len() || from == 0 {
+            let to = std.num.min(from + 200000, text.len())
+            s.ask(18, if from == 0 { 0 } else { 2 }, 6 + (to - from + 3) / 4)
+            s.words([who, property, target, 8, (to - from).to_u32()])
+            s.tx.push_bytes(std.bytes.of_str(text).view_of()[from..to])
+            for _i in 0..pad(to - from) { s.tx.push_byte(0) }
+            if to == text.len() { break }
+            from = to
+        }
+    } else { ok = false }
+    s.ask(25, 0, 11)
+    s.words([who, 0, 31, le32(m, 4), who, le32(m, 16), target, if ok { property } else { 0 }, 0, 0])
+}

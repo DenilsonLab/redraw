@@ -1,0 +1,55 @@
+/// How long Redraw UI takes with a list of 1000 rows in a window of 1280 x 800. Run it with
+/// `blood run speed.main --release`.
+namespace speed
+
+@derive(std.Json)
+struct Row { id: i64, name: str, done: bool }
+
+@derive(std.Json)
+struct App { rows: Vec<Row> = [], count: i64 = 0 }
+
+const PAGE: str = r#"
+<style>
+  body { height: 100vh; margin: 0; padding: 20px; display: flex; flex-direction: column; gap: 12px; }
+  .list { flex: 1; overflow: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+  .row { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+  .row:hover { background: var(--hover); }
+  .row span { flex: 1; }
+</style>
+<h1>Changed {count} times</h1>
+<div class="list">
+  <div class="row" each="r in rows" key="r.id"><input type="checkbox" checked="{r.done}"><span>{r.name}</span><button onclick="open({r.id})">Open</button></div>
+</div>
+"#
+
+fn on(mut a: App, move e: redraw_ui.Event, mut _c: redraw_ui.Ctl) {
+    if e.name == "one" { a.count += 1; a.rows[3].done = !a.rows[3].done }
+}
+
+fn report(name: str, times: u64, start: u64, pixels: i64) needs { std.sys.Clock, std.sys.Stdio } {
+    let us = (std.sys.Clock.now() - start) / 1000 / times
+    std.sys.Stdio.eprintln("$name: ${us / 1000}.${(us % 1000) / 100} ms, $pixels pixels drawn")
+}
+
+fn measure() needs { std.sys.Clock, std.sys.Stdio } {
+    let a = App {}
+    for i: i64 in 0..1000 { a.rows.push(Row { id: i, name: "Row number $i, with some text", done: i % 3 == 0 }) }
+    let start = std.sys.Clock.now()
+    let t = redraw_ui.Tester.sized(PAGE, move a, redraw_ui.Window { w: 1280, h: 800 })
+    let pixels = t.redraw()
+    report("First picture", 1, start, pixels)
+
+    start = std.sys.Clock.now()
+    for _i: u8 in 0..50 { t.send("one", on); pixels = t.redraw() }
+    report("Change of the state", 50, start, pixels)
+
+    start = std.sys.Clock.now()
+    for i: i64 in 0..50 { t.move_to(300, 200 + (i % 2) * 60); pixels = t.redraw() }
+    report("Pointer over another row", 50, start, pixels)
+
+    start = std.sys.Clock.now()
+    for _i: u8 in 0..50 { t.scroll(300, 300, 60.0); pixels = t.redraw() }
+    report("Scroll", 50, start, pixels)
+}
+
+pub fn main() { provide { std.sys.Host } { measure() } }

@@ -1,0 +1,142 @@
+/// Turns the keys of an X11 keyboard into characters, with the accents of dead keys.
+namespace redraw_ui
+
+/// What each accent makes: its code, the accent alone, the letters and the results in the same order.
+priv const ACCENTS: [(u32, str, str, str); 13] = [
+    (0xfe50, "`", "AEIOUaeiouNn", "ÀÈÌÒÙàèìòùǸǹ"),
+    (0xfe51, "´", "AEIOUYaeiouyCcNnSsZzLlRr", "ÁÉÍÓÚÝáéíóúýĆćŃńŚśŹźĹĺŔŕ"),
+    (0xfe52, "^", "AEIOUaeiouCcGgHhJjSsWwYy", "ÂÊÎÔÛâêîôûĈĉĜĝĤĥĴĵŜŝŴŵŶŷ"),
+    (0xfe53, "~", "ANOanoIiUu", "ÃÑÕãñõĨĩŨũ"),
+    (0xfe54, "¯", "AEIOUaeiou", "ĀĒĪŌŪāēīōū"),
+    (0xfe55, "˘", "AaGgUu", "ĂăĞğŬŭ"),
+    (0xfe56, "˙", "CcEeGgIZz", "ĊċĖėĠġİŻż"),
+    (0xfe57, "¨", "AEIOUaeiouyY", "ÄËÏÖÜäëïöüÿŸ"),
+    (0xfe58, "°", "AaUu", "ÅåŮů"),
+    (0xfe59, "˝", "OoUu", "ŐőŰű"),
+    (0xfe5a, "ˇ", "CcDdEeNnRrSsTtZz", "ČčĎďĚěŇňŘřŠšŤťŽž"),
+    (0xfe5b, "¸", "CcSsTt", "ÇçŞşŢţ"),
+    (0xfe5c, "˛", "AaEeIiUu", "ĄąĘęĮįŲų"),
+]
+
+/// Codes 0x1a1 to 0x1ff, for central Europe.
+priv const LATIN2: str = "Ą˘Ł¤ĽŚ§¨ŠŞŤŹ\u{ad}ŽŻ°ą˛ł´ľśˇ¸šşťź˝žżŔÁÂĂÄĹĆÇČÉĘËĚÍÎĎĐŃŇÓÔŐÖ×ŘŮÚŰÜÝŢßŕáâăäĺćçčéęëěíîďđńňóôőö÷řůúűüýţ˙"
+/// Codes 0x6c0 to 0x6ff.
+priv const CYRILLIC: str = "юабцдефгхийклмнопярстужвьызшэщчъЮАБЦДЕФГХИЙКЛМНОПЯРСТУЖВЬЫЗШЭЩЧЪ"
+
+priv fn nth_char(s: str, n: u64) -> u32 {
+    let i: u64 = 0
+    for c in s.chars() { if i == n { return c }; i += 1 }
+    0
+}
+
+/// The character of an X11 key code ("keysym"), or 0.
+fn char_of(sym: u32) -> u32 {
+    if (sym >= 0x20 && sym <= 0x7e) || (sym >= 0xa0 && sym <= 0xff) { return sym }
+    if sym >= 0x1000100 && sym <= 0x110ffff { return sym - 0x1000000 }
+    // The number pad.
+    if sym >= 0xffaa && sym <= 0xffb9 { return sym - 0xff80 }
+    if sym == 0xffbd { return '=' }
+    if sym >= 0x1a1 && sym <= 0x1ff { return nth_char(LATIN2, (sym - 0x1a1).to_u64()) }
+    if sym >= 0x6c0 && sym <= 0x6ff { return nth_char(CYRILLIC, (sym - 0x6c0).to_u64()) }
+    if sym >= 0x7c1 && sym <= 0x7d1 { return sym - 0x7c1 + 0x391 }
+    if sym == 0x7d2 { return 0x3a3 }
+    if sym >= 0x7d4 && sym <= 0x7d9 { return sym - 0x7d4 + 0x3a4 }
+    if sym >= 0x7e1 && sym <= 0x7f1 { return sym - 0x7e1 + 0x3b1 }
+    if sym >= 0x7f4 && sym <= 0x7f9 { return sym - 0x7f4 + 0x3c4 }
+    match sym {
+        0x20ac => 0x20ac, 0x13bc => 0x152, 0x13bd => 0x153, 0x2a9 => 0x130, 0x2ab => 0x11e, 0x2b9 => 0x131, 0x2bb => 0x11f,
+        0x6a3 => 0x451, 0x6b3 => 0x401, 0x6a4 => 0x454, 0x6b4 => 0x404, 0x6a6 => 0x456, 0x6b6 => 0x406, 0x6a7 => 0x457, 0x6b7 => 0x407,
+        0x6ad => 0x491, 0x6bd => 0x490, 0x6ae => 0x45e, 0x6be => 0x40e, 0x7f2 => 0x3c3, 0x7f3 => 0x3c2,
+        0x7a1 => 0x386, 0x7a2 => 0x388, 0x7a3 => 0x389, 0x7a4 => 0x38a, 0x7a7 => 0x38c, 0x7a8 => 0x38e, 0x7ab => 0x38f,
+        0x7b1 => 0x3ac, 0x7b2 => 0x3ad, 0x7b3 => 0x3ae, 0x7b4 => 0x3af, 0x7b7 => 0x3cc, 0x7b8 => 0x3cd, 0x7bb => 0x3ce,
+        0xad3 => 0x201c, 0xad2 => 0x201c, 0xad0 => 0x2018, 0xad1 => 0x2019, 0xaa9 => 0x2014, 0xaaa => 0x2013, 0xaae => 0x2026,
+        _ => 0,
+    }
+}
+
+/// The key that does something, or `.None` for one that writes.
+fn key_of(sym: u32) -> Option<Key> {
+    if sym >= 0xffbe && sym <= 0xffc9 { return .Some(.Function(sym - 0xffbd)) }
+    match sym {
+        0xff0d | 0xff8d => .Some(.Enter), 0xff1b => .Some(.Escape), 0xff09 | 0xfe20 => .Some(.Tab), 0xff08 => .Some(.Backspace),
+        0xffff | 0xff9f => .Some(.Delete), 0xff51 | 0xff96 => .Some(.Left), 0xff53 | 0xff98 => .Some(.Right), 0xff52 | 0xff97 => .Some(.Up),
+        0xff54 | 0xff99 => .Some(.Down), 0xff50 | 0xff95 => .Some(.Home), 0xff57 | 0xff9c => .Some(.End), 0xff55 | 0xff9a => .Some(.PageUp),
+        0xff56 | 0xff9b => .Some(.PageDown), _ => .None,
+    }
+}
+
+struct Keyboard { first: u32 = 8, per: u32 = 1, syms: Vec<u32> = [], accent: u32 = 0 }
+
+enum Pressed { Nothing, Text { s: str }, Special { key: Key, mods: Mods } }
+
+fn Keyboard.sym(k: Keyboard, code: u32, column: u32) -> u32 {
+    if code < k.first || column >= k.per { return 0 }
+    let i = ((code - k.first) * k.per + column).to_u64()
+    if i < k.syms.len() { k.syms[i] } else { 0 }
+}
+
+/// What a key does. `state` has the modifiers as X11 sends them.
+fn Keyboard.press(mut k: Keyboard, code: u32, state: u32) -> Pressed {
+    let mods = Mods { shift: (state & 1) != 0, ctrl: (state & 4) != 0, alt: (state & 8) != 0 }
+    let level3 = (state & 0x80) != 0
+    let base: u32 = (if ((state >> 13) & 3) == 1 { 2 } else { 0 }) + if level3 { 4 } else { 0 }
+    let low = k.sym(code, base)
+    let high = k.sym(code, base + 1)
+    if low == 0 && base != 0 { low = k.sym(code, 0); high = k.sym(code, 1) }
+    // Num Lock turns the number pad into digits, and Shift turns it back.
+    let pad = high >= 0xffaa && high <= 0xffb9 && low >= 0xff80 && low <= 0xffff
+    let shift = if pad { mods.shift != ((state & 0x10) != 0) } else { mods.shift }
+    let sym = if shift && high != 0 { high } else { low }
+    if key_of(sym) is .Some(key) { k.accent = 0; return .Special { key, mods } }
+    if sym >= 0xfe50 && sym <= 0xfe5c {
+        if k.accent == sym { k.accent = 0; return .Text(accent_alone(sym)) }
+        k.accent = sym
+        return .Nothing
+    }
+    let c = char_of(sym)
+    // Shift, Ctrl and the like by themselves.
+    if c == 0 { return .Nothing }
+    if (state & 2) != 0 && !mods.shift { c = upper_char(c) }
+    if (mods.ctrl || mods.alt) && !level3 { return .Special { key: .Letter(c), mods } }
+    let text = std.text.from_scalar(c)
+    if k.accent != 0 {
+        let accent = k.accent
+        k.accent = 0
+        text = with_accent(accent, c)
+    }
+    .Text(move text)
+}
+
+priv fn accent_alone(accent: u32) -> str {
+    for a in ACCENTS { if a.0 == accent { return a.1.clone() } }
+    ""
+}
+
+/// A letter with an accent, or the accent and then the letter if they don't go together.
+fn with_accent(accent: u32, c: u32) -> str {
+    let alone = accent_alone(accent)
+    if c == ' ' { return alone }
+    for a in ACCENTS {
+        if a.0 != accent { continue }
+        let i: u64 = 0
+        for one in a.2.chars() { if one == c { return std.text.from_scalar(nth_char(a.3, i)) }; i += 1 }
+    }
+    alone.push(std.text.from_scalar(c))
+    alone
+}
+
+/// The capital of a letter, for `text-transform` and Caps Lock.
+fn upper_char(c: u32) -> u32 {
+    if (c >= 'a' && c <= 'z') || (c >= 0xe0 && c <= 0xfe && c != 0xf7) || (c >= 0x3b1 && c <= 0x3c9 && c != 0x3c2) || (c >= 0x430 && c <= 0x44f) { return c - 32 }
+    if c >= 0x450 && c <= 0x45f { return c - 80 }
+    // Here capitals and small letters alternate.
+    if (c >= 0x100 && c <= 0x137 && c != 0x131) || (c >= 0x14a && c <= 0x177) { return c - (c & 1) }
+    if (c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17e) { return if (c & 1) == 0 { c - 1 } else { c } }
+    c
+}
+
+fn uppercase(s: str) -> str {
+    let out = ""
+    for c in s.chars() { if c == 0xdf { out.push("SS") } else { out.push(std.text.from_scalar(upper_char(c))) } }
+    out
+}

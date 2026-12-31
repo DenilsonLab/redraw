@@ -1,0 +1,234 @@
+/// The page where people choose a file, for systems without a common window for that. It is a page
+/// like those of any program, and takes the place of the program's own while it is open.
+namespace redraw_ui
+
+/// What a program asked for: the event that will bring the answer, and the endings it accepts.
+struct Ask { save: bool, event: str, name: str = "", kinds: Vec<str> = [] }
+
+@derive(std.Json, Eq)
+struct FileRow { name: str, folder: bool }
+
+@derive(std.Json)
+struct Picker {
+    save: bool = false
+    kinds: Vec<str> = []
+    folder: str = "/"
+    home: str = "/"
+    /// What to look for, or the name to save with.
+    typed: str = ""
+    hidden: bool = false
+    dark: bool = false
+    /// Everything in the folder that the program accepts.
+    all: Vec<FileRow> = []
+    shown: Vec<FileRow> = []
+    /// How many more there are than the page shows.
+    more: i64 = 0
+    picked: i64 = -1
+    mistake: str = ""
+    replacing: bool = false
+    /// The name of the file that is about to be replaced.
+    old: str = ""
+    accepts: str = ""
+    ready: bool = false
+    /// The answer. Empty if the person changed their mind.
+    path: str = ""
+    over: bool = false
+}
+
+priv const PICKER: str = r#"
+<style>
+  body { height: 100vh; margin: 0; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+  form { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+  header, footer, .name { display: flex; align-items: center; gap: 8px; }
+  .where { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: bold; }
+  .name input { flex: 1; min-width: 0; }
+  .list { flex: 1; min-height: 60px; overflow: auto; padding: 4px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+  .place { display: flex; align-items: center; gap: 10px; width: 100%; padding: 6px 10px; text-align: left; }
+  .place span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .place.on { background: var(--accent); color: var(--on-accent); }
+  .icon { width: 14px; height: 11px; border-radius: 2px; background: var(--accent); }
+  .file { width: 10px; height: 13px; margin: 0 2px; background: transparent; border: 1px solid var(--muted); }
+  .none { padding: 24px; text-align: center; color: var(--muted); }
+  .mistake { color: var(--danger); }
+  footer .muted { flex: 1; min-width: 0; color: var(--muted); font-size: 13px; }
+  .answers { display: flex; justify-content: flex-end; gap: 8px; }
+</style>
+<body class:dark="dark">
+<form onsubmit="go">
+  <header>
+    <button type="button" id="up" onclick="up" shortcut="alt+up" title="The folder that contains this one">Up</button>
+    <button type="button" id="home" onclick="home">Home</button>
+    <div class="where" title="{folder}">{folder}</div>
+  </header>
+  <div class="name" if="save"><label for="typed">Name</label><input id="typed" bind="typed" autofocus></div>
+  <div class="name" if="!save"><input id="typed" bind="typed" placeholder="Search, or write a path" autofocus></div>
+  <div class="list">
+    <button type="button" class="plain place" class:on="i == picked" each="p, i in shown" key="p.name" onclick="place({i})">
+      <div class="icon" class:file="!p.folder"></div><span>{p.name}</span>
+    </button>
+    <p class="none" if="!shown.length">Nothing here.</p>
+    <p class="none" if="more">And {more} more. Write part of the name to find them.</p>
+  </div>
+  <div class="mistake" if="mistake">{mistake}</div>
+  <footer>
+    <label><input type="checkbox" bind="hidden"> Hidden files</label>
+    <span class="muted">{accepts}</span>
+    <button type="button" id="cancel" onclick="cancel" shortcut="escape">Cancel</button>
+    <button class="primary" id="save" if="save" disabled="{!ready}">Save</button>
+    <button class="primary" id="open" if="!save" disabled="{!ready}">Open</button>
+  </footer>
+</form>
+<dialog if="replacing" onclose="keep">
+  <h3>Replace {old}?</h3>
+  <p>There is already a file with that name in this folder.</p>
+  <div class="answers"><button onclick="keep" autofocus>Cancel</button><button class="danger" id="replace" onclick="replace">Replace</button></div>
+</dialog>
+</body>
+"#
+
+/// The most places that the page shows at once.
+priv const MOST: u64 = 300
+
+fn Picker.new(ask: Ask, folder: str, home: str, dark: bool) -> Picker needs { std.sys.Fs } {
+    let p = Picker { save: ask.save, kinds: ask.kinds.clone(), home: home.clone(), dark, typed: ask.name.clone() }
+    if ask.kinds.len() > 0 { p.accepts = "Files: ${std.text.join(ask.kinds, ", ")}" }
+    if !p.enter(folder) && !p.enter(home) { let _ = p.enter("/") }
+    p.mistake = ""
+    p
+}
+
+/// Goes to a folder. False if it can't be read.
+priv fn Picker.enter(mut p: Picker, folder: str) -> bool needs { std.sys.Fs } {
+    let found: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(folder)
+    let .Some(entries) = found else { p.mistake = "Can't open the folder $folder."; return false }
+    p.folder = folder.clone()
+    p.mistake = ""
+    p.all = []
+    for e in entries {
+        let is_folder = e.kind == .Dir || (e.kind == .Symlink && is_folder(std.path.join(folder, e.name)))
+        p.all.push(FileRow { name: e.name.clone(), folder: is_folder })
+    }
+    // Folders first, then by name.
+    p.all.sort_by_key(|x| (!x.folder, std.text.ascii_lower_str(x.name)))
+    if !p.save { p.typed = "" }
+    p.refresh()
+    true
+}
+
+/// Follows links.
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    let real: Option<str> = try std.sys.Fs.resolve(path)
+    let stat: Option<std.sys.Stat> = try std.sys.Fs.stat(real ?? path)
+    match stat { .Some(s) => s.kind == .Dir, .None => false }
+}
+
+priv fn is_there(path: str) -> bool needs { std.sys.Fs } {
+    let there: Option<bool> = try std.sys.Fs.exists(path)
+    there ?? false
+}
+
+fn Picker.accepts_name(p: Picker, name: str) -> bool {
+    if p.kinds.len() == 0 { return true }
+    let low = std.text.ascii_lower_str(name)
+    for k in p.kinds { if low.ends_with(".$k") { return true } }
+    false
+}
+
+/// Works out what the page shows.
+priv fn Picker.refresh(mut p: Picker) {
+    let want = if p.save || p.typed.contains("/") { "" } else { std.text.ascii_lower_str(p.typed.trim()) }
+    p.shown = []
+    p.more = 0
+    p.picked = -1
+    for x in p.all {
+        if !p.hidden && x.name.starts_with(".") { continue }
+        if !x.folder && !p.accepts_name(x.name) { continue }
+        if want.len() > 0 && !std.text.ascii_lower_str(x.name).contains(want) { continue }
+        if p.shown.len() >= MOST { p.more += 1 } else { p.shown.push(x.clone()) }
+    }
+    p.ready = p.typed.trim().len() > 0
+}
+
+/// The whole path of something written: a name, a path from the folder, from "/" or from "~".
+priv fn Picker.whole(p: Picker, text: str) -> str {
+    if text == "~" { return p.home.clone() }
+    if text.starts_with("~/") { return std.path.join(p.home, text[2..text.len()].clone()) }
+    std.path.join(p.folder, text)
+}
+
+priv fn Picker.finish(mut p: Picker, move path: str) { p.path = move path; p.over = true }
+
+/// Enter, or the main button.
+priv fn Picker.go(mut p: Picker) needs { std.sys.Fs } {
+    p.mistake = ""
+    let text = p.typed.trim()
+    if !p.save && p.picked >= 0 { p.take(p.picked.to_u64()); return }
+    if text.len() == 0 { return }
+    let path = p.whole(text)
+    if is_folder(path) && (p.save || text.contains("/") || text == "~" || text == "..") {
+        if p.enter(real_path(path)) { p.typed = ""; p.refresh() }
+        return
+    }
+    if p.save {
+        let name = leaf(path)
+        if p.kinds.len() > 0 && !name.contains(".") { path.push(".${p.kinds[0]}") }
+        if !is_folder(folder_of(path)) { p.mistake = "There is no folder ${folder_of(path)}."; return }
+        if is_there(path) { p.replacing = true; p.old = leaf(path); p.path = move path; return }
+        p.finish(move path)
+        return
+    }
+    if text.contains("/") {
+        if is_there(path) { p.finish(move path) } else { p.mistake = "There is no file $path." }
+        return
+    }
+    if p.shown.len() > 0 { p.take(0) } else { p.mistake = "Nothing here has \"$text\" in its name." }
+}
+
+/// Opens one of the places shown.
+priv fn Picker.take(mut p: Picker, i: u64) needs { std.sys.Fs } {
+    if i >= p.shown.len() { return }
+    let path = std.path.join(p.folder, p.shown[i].name)
+    if p.shown[i].folder { let _ = p.enter(path) } else { p.finish(move path) }
+}
+
+priv fn real_path(path: str) -> str needs { std.sys.Fs } {
+    let real: Option<str> = try std.sys.Fs.resolve(path)
+    real ?? path.clone()
+}
+
+/// The name of a file without its folder, on any system.
+fn leaf(path: str) -> str {
+    let at: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' || path.byte(i) == '\\' && std.os.target() is .Windows { at = i + 1 } }
+    path[at..path.len()].clone()
+}
+
+fn folder_of(path: str) -> str {
+    let cut = path.len() - leaf(path).len()
+    if cut <= 1 { return path[0..cut].clone() }
+    path[0..cut - 1].clone()
+}
+
+fn pick_on(mut p: Picker, move e: Event, mut _c: Ctl) needs { std.sys.Fs } {
+    match e.name {
+        "input" => { p.mistake = ""; p.refresh() }
+        "go" => p.go(),
+        "up" => if folder_of(p.folder).len() > 0 { let _ = p.enter(folder_of(p.folder)) },
+        "home" => { let _ = p.enter(p.home.clone()) }
+        "place" => {
+            let i = e.int()
+            if i < 0 || i.to_u64() >= p.shown.len() { return }
+            // A second click on a file takes it.
+            if p.shown[i.to_u64()].folder { p.take(i.to_u64()); return }
+            let again = p.picked == i
+            p.picked = i
+            p.ready = true
+            if p.save { p.typed = p.shown[i.to_u64()].name.clone() }
+            if again { p.go() }
+        }
+        "keep" => { p.replacing = false; p.path = "" }
+        "replace" => p.over = true,
+        "cancel" => { p.path = ""; p.over = true }
+        _ => {}
+    }
+}

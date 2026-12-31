@@ -1,0 +1,51 @@
+/// The parts of the window on Windows that don't need Windows.
+namespace redraw_ui
+
+test "text goes to Windows and back" {
+    for s in ["", "abc", "ñandú €", "a😀b"] { assert narrow(wide(s).view_of()) == s }
+    assert narrow([65u16, 0u16, 66u16]) == "A"
+    assert narrow([0xd83du16]) == "\u{fffd}"
+}
+
+test "keys of Windows" {
+    assert win_key(13) == .Some(.Enter) && win_key(46) == .Some(.Delete)
+    assert win_key(112) == .Some(.Function(1)) && win_key(123) == .Some(.Function(12))
+    assert win_key(65) == .None
+}
+
+test "characters that come in two halves" {
+    let s = WinScreen { window: 0, scale: 1.0 }
+    let out: Vec<Happening> = []
+    for u in [97u16, 8u16, 0xd83du16, 0xde00u16, 127u16, 98u16] { s.letter(u, mut out) }
+    let all = ""
+    for h in out { if h is .Text(t) { all.push(t) } }
+    assert all == "a😀b"
+}
+
+test "places left of the first monitor are negative" {
+    assert halves(0x0005_fffe) == (-2, 5)
+    assert halves(0xff88_0000) == (0, -120)
+}
+
+test "dragging a border" {
+    let r = WinRect { x0: 100, y0: 100, x1: 500, y1: 400 }
+    assert drag_side(11, r, 50, 99, (180, 80)) == WinRect { x1: 550, ..r }
+    assert drag_side(13, r, -10, -20, (180, 80)) == WinRect { x0: 90, y0: 80, ..r }
+    assert drag_side(17, r, -1000, -1000, (180, 80)) == WinRect { x1: 280, y1: 180, ..r }
+    assert drag_side(10, r, 1000, 0, (180, 80)) == WinRect { x0: 320, ..r }
+}
+
+test "double and triple clicks" {
+    let c = Click {}
+    assert c.next(1000, 400, 5, 5) == 1
+    assert c.next(1200, 400, 6, 5) == 2
+    assert c.next(1400, 400, 6, 5) == 3
+    assert c.next(1500, 400, 90, 5) == 1
+    assert c.next(2500, 400, 90, 5) == 1
+}
+
+test "every way of closing the window asks the program first" {
+    assert wants_close(WinMessage { kind: 0xa2, a: 20 }, false) && wants_close(WinMessage { kind: 0xa3, a: 3 }, false)
+    assert wants_close(WinMessage { kind: 0x112, a: 0xf063 }, false) && wants_close(WinMessage { kind: 0x104, a: 115 }, true)
+    assert !wants_close(WinMessage { kind: 0x112, a: 0xf020 }, false) && !wants_close(WinMessage { kind: 0x104, a: 115 }, false)
+}

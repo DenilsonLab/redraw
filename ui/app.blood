@@ -1,0 +1,311 @@
+/// The loop between a page and the state of a program.
+namespace redraw_ui
+
+/// How the window starts. Sizes are in CSS pixels.
+pub struct Window {
+    pub title: str = "App"
+    pub w: i64 = 800
+    pub h: i64 = 600
+    /// Extra CSS, after the `<style>` blocks of the page.
+    pub css: str = ""
+    /// Sends the event "tick" every so many milliseconds. 0 never does.
+    pub tick_ms: u64 = 0
+}
+
+/// What a program can ask of its window while it handles an event.
+pub struct Ctl { closing: bool = false, new_title: Option<str> = .None, focus_id: str = "", copied: Option<str> = .None, asked: Option<Ask> = .None, staying: bool = false }
+
+/// Closes the window.
+pub fn Ctl.quit(mut c: Ctl) { c.closing = true }
+
+/// During the event "closing", keeps the window open, for example to ask about unsaved changes.
+pub fn Ctl.stay(mut c: Ctl) { c.staying = true }
+
+/// Lets the person choose a file that exists. When they do, `event` arrives with the path in
+/// `value` and the name of the file in `arg`. If they cancel, nothing arrives.
+///
+/// `kinds` are the endings to show, such as `"png jpg"`, or `""` for every file.
+pub fn Ctl.open_file(mut c: Ctl, event: str, kinds: str) {
+    c.asked = .Some(Ask { save: false, event: event.clone(), kinds: endings(kinds) })
+}
+
+/// Lets the person choose where to save, starting with `name`. It asks before replacing a file.
+/// The answer arrives as in `open_file`. Writing the file is up to the program.
+pub fn Ctl.save_file(mut c: Ctl, event: str, name: str, kinds: str) {
+    c.asked = .Some(Ask { save: true, event: event.clone(), name: name.clone(), kinds: endings(kinds) })
+}
+
+/// "png, .JPG" as ["png", "jpg"].
+fn endings(kinds: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in std.text.ascii_lower_str(kinds).replace(",", " ").replace("*", "").replace(".", "").split(" ") { if k.len() > 0 { out.push(k.clone()) } }
+    out
+}
+
+/// Changes the title of the window.
+pub fn Ctl.title(mut c: Ctl, title: str) { c.new_title = .Some(title.clone()) }
+
+/// Gives the focus to the element with this id.
+pub fn Ctl.focus(mut c: Ctl, id: str) { c.focus_id = id.clone() }
+
+/// Puts some text in the clipboard.
+pub fn Ctl.copy_text(mut c: Ctl, text: str) { c.copied = .Some(text.clone()) }
+
+/// Hands the pending events to the program and shows its new state.
+fn pump<S: std.Json + std.Storable>(mut p: Page, mut state: S, mut ctl: Ctl, on: (mut S, move Event, mut Ctl) -> ()) {
+    // An event may come with the change of a `bind`, which the program must see first.
+    if std.mem.replace(mut p.bound, .None) is .Some(json) {
+        let next: Option<S> = try std.json.decode<S>(json)
+        if next is .Some(s) { state = move s }
+        p.data.json = ""
+    } else if p.events.len() == 0 { return }
+    let events = std.mem.replace(mut p.events, [])
+    for e in move events { on(mut state, move e, mut ctl) }
+    p.update(std.json.encode(state))
+    if ctl.focus_id.len() > 0 {
+        p.settle()
+        for i in 0..p.doc.dom.nodes.len() { if p.doc.dom.nodes[i].id == ctl.focus_id { p.set_focus(i.to_u32(), true); break } }
+        ctl.focus_id = ""
+    }
+}
+
+/// Opens a window with a page and runs until it closes. Returns the exit code for `main`: 0, or 2
+/// if the page has mistakes or there is no display, with the reasons in the error output.
+///
+/// `on` gets every event with the state, and the page always shows the state that it leaves. When
+/// the window is about to close, `on` gets the event "closing", and can call `c.stay()`.
+///
+/// With the variable `REDRAW_UI_SHOT=file.png`, it writes a picture of the page instead.
+pub fn run<S: std.Json + std.Storable>(window: Window, html: str, move start: S, on: (mut S, move Event, mut Ctl) -> ()) -> u8
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, Desktop } {
+    let state = move start
+    let shot = std.sys.Env.var("REDRAW_UI_SHOT") ?? ""
+    let scale = std.f64.clamp(std.num.parse_f64(std.sys.Env.var("REDRAW_UI_SCALE") ?? "") ?? 1.0, 0.5, 4.0).to_f32()
+    let page = Page.new(html, window.css, std.json.encode(state), Fonts.system(wanted_fonts(html, window.css)), whole(window.w.to_f32() * scale), whole(window.h.to_f32() * scale), scale)
+    page.load_pictures()
+    if page.problems.len() > 0 {
+        let all: Vec<str> = []
+        for problem in page.problems { all.push(problem.text()) }
+        complain(std.text.join(all, "\n"))
+        return 2
+    }
+    if shot.len() > 0 {
+        let _ = page.frame()
+        let png = write_png(Picture { w: page.canvas.size.w.to_u32(), h: page.canvas.size.h.to_u32(), pixels: page.canvas.px.clone() })
+        let ok = try { std.sys.Fs.write(shot, png)?; true } catch { _ => false }
+        if !ok { std.sys.Stdio.eprintln("Can't write $shot.") }
+        return if ok { 0 } else { 2 }
+    }
+    let life = Life { page, state, ctl: Ctl {}, tick_ms: window.tick_ms, last: std.sys.Clock.now(), home: std.sys.Env.var("HOME") ?? "/" }
+    if std.os.target() is .Windows {
+        match WinScreen.open(window.title, window.w, window.h) {
+            .Err(why) => { complain(why); 2 }
+            .Ok(screen) => { live_on_windows(move screen, mut life, on); 0 }
+        }
+    } else {
+        match Screen.open(window.title, window.w, window.h) {
+            .Err(why) => { complain(why); 2 }
+            .Ok(screen) => { live_on_x11(move screen, mut life, on); 0 }
+        }
+    }
+}
+
+/// Tells a mistake that keeps the program from starting.
+priv fn complain(text: str) needs { std.sys.Stdio, Desktop } {
+    if std.os.target() is .Windows { if !win_console() { win_alert(text); return } }
+    std.sys.Stdio.eprintln(text)
+}
+
+/// Writes the mistakes from number `from` on.
+fn Page.report(p: Page, from: u64) needs { std.sys.Stdio } {
+    for i in from..p.problems.len() { std.sys.Stdio.eprintln(p.problems[i].text()) }
+}
+
+/// A running program. Each system repeats the same round: `before`, show what changed, wait and
+/// `after`.
+struct Life<S> {
+    page: Page
+    state: S
+    ctl: Ctl
+    tick_ms: u64
+    last: u64
+    /// Milliseconds since the last "tick".
+    since: u64 = 0
+    home: str = "/"
+    /// While someone chooses a file, `page` shows the picker and this holds the program's page.
+    below: Vec<Page> = []
+    picker: Picker = Picker {}
+    /// The event that waits for the answer.
+    waiting: str = ""
+    /// The folder of the last file chosen.
+    folder: str = ""
+}
+
+/// Brings the picture up to date. Returns the areas that changed and how long to wait at most.
+fn Life.before<S: std.Json + std.Storable>(mut l: Life<S>) -> (Vec<Area>, Option<u64>) needs { std.sys.Fs, std.sys.Stdio } {
+    let told = l.page.problems.len()
+    let next = l.page.tick(0)
+    let areas = l.page.frame()
+    l.page.load_pictures()
+    l.page.report(told)
+    if l.page.stale != .Nothing { next = .Some(0) }
+    if l.tick_ms > 0 {
+        let left = if l.since >= l.tick_ms { 0 } else { l.tick_ms - l.since }
+        next = .Some(std.num.min(next ?? left, left))
+    }
+    (areas, next)
+}
+
+/// Gives the page what happened, and the program the events that come out of it.
+fn Life.after<S: std.Json + std.Storable>(mut l: Life<S>, happened: Vec<Happening>, on: (mut S, move Event, mut Ctl) -> ()) needs { std.sys.Clock, std.sys.Fs } {
+    let now = std.sys.Clock.now()
+    // Keeps the part of a millisecond that is left for the next round.
+    let passed = (now - l.last) / 1000000
+    l.last += passed * 1000000
+    let _ = l.page.tick(passed)
+    for h in happened { l.happen(h, on) }
+    l.since += passed
+    if l.tick_ms > 0 && l.since >= l.tick_ms {
+        l.since = l.since % l.tick_ms
+        if l.below.len() > 0 { l.below[0].events.push(Event { name: "tick" }) } else { l.page.events.push(Event { name: "tick" }) }
+        l.tell(on)
+    }
+}
+
+/// Gives the program the events of its page.
+fn Life.tell<S: std.Json + std.Storable>(mut l: Life<S>, on: (mut S, move Event, mut Ctl) -> ()) {
+    if l.below.len() > 0 { pump(mut l.below[0], mut l.state, mut l.ctl, on) } else { pump(mut l.page, mut l.state, mut l.ctl, on) }
+}
+
+fn Life.happen<S: std.Json + std.Storable>(mut l: Life<S>, h: Happening, on: (mut S, move Event, mut Ctl) -> ()) needs { std.sys.Fs } {
+    match h {
+        .Resize { w, h: tall } => l.page.resize(w, tall),
+        .Scale(scale) => l.scale(scale),
+        .Move { x, y } => l.page.pointer_move(x, y),
+        .Down { x, y, clicks, shift } => l.page.pointer_down(x, y, clicks, shift),
+        .Up { x, y } => l.page.pointer_up(x, y),
+        .Wheel { x, y, dx, dy } => l.page.wheel(x, y, dx * 60.0 * l.page.scale, dy * 60.0 * l.page.scale),
+        .Press { key, mods } => l.page.key(key, mods),
+        .Text(t) => l.page.text(t),
+        .Paste(t) => l.page.paste(t),
+        .Expose => l.page.whole_frame = true,
+        .Leave => l.page.pointer_move(-1, -1),
+        .Close => { l.leave_picker(); l.ctl.closing = true }
+    }
+    if l.below.len() == 0 { l.tell(on); return }
+    let own = Ctl {}
+    pump(mut l.page, mut l.picker, mut own, pick_on)
+    if !l.picker.over { return }
+    let path = l.picker.path.clone()
+    l.leave_picker()
+    l.answer(path, on)
+}
+
+/// Shows the page of the picker in place of the program's.
+fn Life.enter_picker<S: std.Json + std.Storable>(mut l: Life<S>, ask: Ask) needs { std.sys.Fs, std.sys.Env } {
+    let size = l.page.canvas.size
+    // As dark as the program looks now.
+    let c = l.page.canvas.px[l.page.canvas.px.len() - 1]
+    let dark = (c & 255) + ((c >> 8) & 255) + ((c >> 16) & 255) < 384
+    l.picker = Picker.new(ask, if l.folder.len() > 0 { l.folder.clone() } else { l.home.clone() }, l.home, dark)
+    l.waiting = ask.event.clone()
+    let page = Page.new(PICKER, "", std.json.encode(l.picker), Fonts.system([]), size.w, size.h, l.page.scale)
+    l.below.push(std.mem.replace(mut l.page, move page))
+}
+
+fn Life.leave_picker<S>(mut l: Life<S>) {
+    let page: Option<Page> = try l.below.pop()
+    let .Some(page) = move page else { return }
+    let shown = std.mem.replace(mut l.page, move page)
+    // The window may have changed in the meantime.
+    l.page.scale = shown.scale
+    l.page.resize(shown.canvas.size.w, shown.canvas.size.h)
+    l.page.pointer_move(shown.pointer.0, shown.pointer.1)
+    l.page.whole_frame = true
+    l.page.touch(.Style)
+}
+
+/// Tells the program which file was chosen. An empty path is none.
+fn Life.answer<S: std.Json + std.Storable>(mut l: Life<S>, path: str, on: (mut S, move Event, mut Ctl) -> ()) {
+    if path.len() == 0 { return }
+    l.folder = folder_of(path)
+    l.page.events.push(Event { name: l.waiting.clone(), arg: leaf(path), value: path.clone() })
+    l.tell(on)
+}
+
+/// Whether the program goes on. When it is about to end, it gets its last event, and can refuse
+/// unless the window is `gone`.
+fn Life.goes_on<S: std.Json + std.Storable>(mut l: Life<S>, gone: bool, on: (mut S, move Event, mut Ctl) -> ()) -> bool {
+    if !l.ctl.closing { return true }
+    l.leave_picker()
+    l.ctl.staying = false
+    l.page.leave_field()
+    l.page.events.push(Event { name: "closing" })
+    l.tell(on)
+    if !l.ctl.staying || gone { return false }
+    l.ctl.closing = false
+    true
+}
+
+/// Changes how many pixels of the screen a CSS pixel takes, with the page as big as before.
+fn Life.scale<S: std.Json + std.Storable>(mut l: Life<S>, scale: f32) {
+    if scale == l.page.scale { return }
+    let by = scale / l.page.scale
+    l.page.scale = scale
+    l.page.resize(whole(l.page.canvas.size.w.to_f32() * by), whole(l.page.canvas.size.h.to_f32() * by))
+}
+
+/// Text for the clipboard, from the page or from the program.
+fn Life.copied<S: std.Json + std.Storable>(mut l: Life<S>) -> Option<str> {
+    let own = std.mem.replace(mut l.ctl.copied, .None)
+    let typed = std.mem.replace(mut l.page.copied, .None)
+    if own.is_some() { own } else { typed }
+}
+
+priv fn live_on_x11<S: std.Json + std.Storable>(move screen: Screen, mut l: Life<S>, on: (mut S, move Event, mut Ctl) -> ())
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    l.scale(screen.scale)
+    while l.goes_on(screen.broken, on) {
+        let (areas, next) = l.before()
+        for a in areas { screen.show(l.page.canvas, a) }
+        screen.set_cursor(l.page.cursor())
+        l.after(screen.wait(next), on)
+        if std.mem.replace(mut l.page.wants_paste, false) {
+            let own: Vec<Happening> = []
+            screen.ask_paste(mut own)
+            for h in own { l.happen(h, on) }
+        }
+        if l.copied() is .Some(text) { screen.copy_text(text) }
+        if std.mem.replace(mut l.ctl.new_title, .None) is .Some(title) { screen.set_title(title) }
+        if std.mem.replace(mut l.ctl.asked, .None) is .Some(ask) { if l.below.len() == 0 { l.enter_picker(ask) } }
+    }
+    screen.close()
+}
+
+priv fn live_on_windows<S: std.Json + std.Storable>(move screen: WinScreen, mut l: Life<S>, on: (mut S, move Event, mut Ctl) -> ())
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, Desktop } {
+    l.scale(screen.scale)
+    let hidden = true
+    while l.goes_on(!screen.is_there(), on) {
+        let (areas, next) = l.before()
+        for a in areas { screen.show(l.page.canvas, a) }
+        if hidden { hidden = false; screen.appear(); screen.show(l.page.canvas, l.page.canvas.all()) }
+        screen.set_cursor(l.page.cursor())
+        l.after(screen.wait(next), on)
+        if std.mem.replace(mut l.page.wants_paste, false) {
+            let own: Vec<Happening> = []
+            screen.ask_paste(mut own)
+            for h in own { l.happen(h, on) }
+        }
+        if l.copied() is .Some(text) { screen.copy_text(text) }
+        if std.mem.replace(mut l.ctl.new_title, .None) is .Some(title) { screen.set_title(title) }
+        if std.mem.replace(mut l.ctl.asked, .None) is .Some(ask) {
+            l.waiting = ask.event.clone()
+            l.answer(screen.ask_file(ask), on)
+            l.page.whole_frame = true
+        }
+    }
+    // Windows keeps it after the program ends.
+    if l.copied() is .Some(text) { screen.copy_text(text) }
+    screen.close()
+}

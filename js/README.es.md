@@ -108,13 +108,13 @@ Los navegadores no conocen Blood, ni lo necesitan. `build.sh` compila el código
 ## Límites
 
 - No rota ni escala imágenes, y tiene una sola fuente.
-- Usa un hilo. La librería en Blood sí puede [repartir un fotograma entre varios](https://github.com/DenilsonLab/redraw/blob/main/README.es.md#hilos).
+- Usa un hilo. La librería en Blood sí puede [repartir un fotograma entre varios](https://github.com/DenilsonLab/redraw/blob/main/redraw/README.es.md#hilos).
 - El lienzo siempre es opaco. El navegador necesita WebAssembly SIMD.
 
 ## Ejemplos y tests
 
 `examples/` tiene dos juegos. `cave.js` muestra hojas de sprites, mapas de bloques y agua translúcida; `fireflies.js`, oscuridad, luz y fantasmas. Sus sprites están dibujados como texto en `make-sheet.js`.
 
-Desde esta carpeta, `npm test` comprueba la librería, que los dos niveles de Crystal Cave se puedan terminar con todos los cristales, y que se pueda ganar en Fireflies. El WebAssembly sale de `bridge/`: vuelve a crearlo con `sh build.sh` en la carpeta principal.
+Desde esta carpeta, `npm test` comprueba la librería, que los dos niveles de Crystal Cave se puedan terminar con todos los cristales, y que se pueda ganar en Fireflies. El WebAssembly sale de `js/bridge/`: vuelve a crearlo con `sh build.sh` en la carpeta principal.
 
 [MIT](https://github.com/DenilsonLab/redraw/blob/main/LICENSE)

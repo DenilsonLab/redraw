@@ -1,0 +1,197 @@
+/// Tests of a user interface without opening a window.
+namespace redraw_ui
+
+/// A page in memory. Texts use the pixel font, so results are the same on every machine.
+///
+/// ```blood
+/// let t = redraw_ui.Tester.new(PAGE, App {})
+/// t.click("#add", on)
+/// assert t.text("#count") == "1"
+/// ```
+pub struct Tester<S> { pub state: S, pub ctl: Ctl, page: Page }
+
+pub fn Tester.new<S: std.Json + std.Storable>(html: str, move state: S) -> Tester<S> { Tester.sized(html, move state, Window {}) }
+
+/// Like `new`, with the size and CSS of a window.
+pub fn Tester.sized<S: std.Json + std.Storable>(html: str, move state: S, window: Window) -> Tester<S> {
+    let json = std.json.encode(state)
+    Tester { state: move state, ctl: Ctl {}, page: Page.new(html, window.css, move json, Fonts.pixel(), window.w, window.h, 1.0) }
+}
+
+/// The mistakes in the page. A good test is `assert t.problems() == ""`.
+pub fn Tester.problems<S>(t: Tester<S>) -> str {
+    let out = ""
+    for p in t.page.problems { out.push("${p.text()}\n") }
+    out
+}
+
+/// The first element that matches a selector, or `NONE`.
+fn Page.find(mut p: Page, selector: str) -> u32 needs { std.test.Asserts } {
+    p.settle()
+    let s = Sheet.new()
+    let slips = s.add("$selector { color: red }")
+    if !(slips.len() == 0) { std.test.fail_msg("\"$selector\" is not a selector") }
+    let found: Vec<u32> = []
+    for i in 0..p.doc.dom.nodes.len() {
+        if p.doc.dom.nodes[i].el == .Text { continue }
+        s.matching(p.doc.dom, i.to_u32(), 0.0, mut found)
+        if found.len() > 0 { return i.to_u32() }
+    }
+    NONE
+}
+
+fn Page.must_find(mut p: Page, selector: str) -> u32 needs { std.test.Asserts } {
+    let n = p.find(selector)
+    if !(n != NONE) { std.test.fail_msg("nothing in the page matches \"$selector\"") }
+    n
+}
+
+/// Clicks an element, as a person would: it must be visible, not covered and not disabled.
+pub fn Tester.click<S: std.Json + std.Storable>(mut t: Tester<S>, selector: str, on: (mut S, move Event, mut Ctl) -> ()) needs { std.test.Asserts } {
+    let n = t.page.must_find(selector)
+    t.page.reveal(n)
+    t.page.settle()
+    let a = t.page.area_of(n)
+    if !(t.page.doc.dom.node(n).tag != "option") { std.test.fail_msg("To choose an option, use t.choose(\"the select\", \"the text of the option\", on)") }
+    if !(!a.is_empty()) { std.test.fail_msg("\"$selector\" is not visible") }
+    let x = (a.x0 + a.x1) / 2
+    let y = (a.y0 + a.y1) / 2
+    let top = t.page.at(x, y)
+    if !(t.page.doc.dom.is_in(top, n)) { std.test.fail_msg("\"$selector\" is covered by <${t.page.doc.dom.node(top).tag}>") }
+    t.page.pointer_down(x, y, 1, false)
+    pump(mut t.page, mut t.state, mut t.ctl, on)
+    t.page.pointer_up(x, y)
+    pump(mut t.page, mut t.state, mut t.ctl, on)
+    t.page.settle()
+}
+
+/// Replaces the text of a field, one character at a time.
+pub fn Tester.type_in<S: std.Json + std.Storable>(mut t: Tester<S>, selector: str, text: str, on: (mut S, move Event, mut Ctl) -> ()) needs { std.test.Asserts } {
+    let n = t.page.must_find(selector)
+    if !(t.page.doc.dom.node(n).el != .Select) { std.test.fail_msg("\"$selector\" is a <select>: use t.choose") }
+    if !(t.page.doc.dom.is_typed(n)) { std.test.fail_msg("\"$selector\" is not a text field") }
+    t.page.set_focus(n, true)
+    t.page.key(.Letter('a'), Mods { ctrl: true })
+    t.page.key(.Backspace, Mods {})
+    pump(mut t.page, mut t.state, mut t.ctl, on)
+    for c in text.chars() {
+        t.page.text(std.text.from_scalar(c))
+        pump(mut t.page, mut t.state, mut t.ctl, on)
+    }
+    t.page.settle()
+}
+
+/// Chooses the option of a `<select>` with this text or value.
+pub fn Tester.choose<S: std.Json + std.Storable>(mut t: Tester<S>, selector: str, option: str, on: (mut S, move Event, mut Ctl) -> ()) needs { std.test.Asserts } {
+    t.click(selector, on)
+    let found = false
+    if t.page.popup.clone() is .Some(q) {
+        for i in 0..q.options.len() {
+            if q.options[i].0 != option && q.options[i].1 != option { continue }
+            t.page.popup = .Some(Popup { hot: i, ..q.clone() })
+            found = true
+            break
+        }
+    }
+    if !found { std.test.fail_msg("\"$selector\" has no option \"$option\"") }
+    t.press("enter", on)
+}
+
+/// Answers `c.open_file` or `c.save_file` as if a person chose this path, without touching the disk.
+pub fn Tester.pick_file<S: std.Json + std.Storable>(mut t: Tester<S>, path: str, on: (mut S, move Event, mut Ctl) -> ()) needs { std.test.Asserts } {
+    let asked = std.mem.replace(mut t.ctl.asked, .None)
+    if !asked.is_some() { std.test.fail_msg("The program didn't ask for a file") }
+    if asked is .Some(ask) {
+        t.page.events.push(Event { name: ask.event.clone(), arg: leaf(path), value: path.clone() })
+        pump(mut t.page, mut t.state, mut t.ctl, on)
+        t.page.settle()
+    }
+}
+
+/// Whether the program is asking for a file.
+pub fn Tester.asks_file<S>(t: Tester<S>) -> bool { t.ctl.asked.is_some() }
+
+/// Presses a key such as "enter", "tab", "ctrl+s" or "shift+tab".
+pub fn Tester.press<S: std.Json + std.Storable>(mut t: Tester<S>, keys: str, on: (mut S, move Event, mut Ctl) -> ()) {
+    let mods = Mods {}
+    let last = ""
+    for part in std.text.ascii_lower_str(keys).split("+") {
+        match part { "ctrl" => mods.ctrl = true, "shift" => mods.shift = true, "alt" => mods.alt = true, _ => last = part.clone() }
+    }
+    let key: Key = match last {
+        "enter" => .Enter, "escape" => .Escape, "tab" => .Tab, "backspace" => .Backspace, "delete" => .Delete, "left" => .Left, "right" => .Right,
+        "up" => .Up, "down" => .Down, "home" => .Home, "end" => .End, "pageup" => .PageUp, "pagedown" => .PageDown, "space" => .Letter(' '),
+        _ => if last.len() > 1 && last.starts_with("f") { .Function((std.num.parse_u64(last[1..last.len()]) ?? 1).to_u32()) } else { .Letter(char_from(last, 0)) },
+    }
+    t.page.settle()
+    if key == .Letter(' ') { t.page.text(" ") } else { t.page.key(key, mods) }
+    pump(mut t.page, mut t.state, mut t.ctl, on)
+    t.page.settle()
+}
+
+/// Sends an event that comes from no element, such as "tick".
+pub fn Tester.send<S: std.Json + std.Storable>(mut t: Tester<S>, name: str, on: (mut S, move Event, mut Ctl) -> ()) {
+    t.page.events.push(Event { name: name.clone() })
+    pump(mut t.page, mut t.state, mut t.ctl, on)
+    t.page.settle()
+}
+
+/// The text of an element, with spaces joined as on screen.
+pub fn Tester.text<S>(mut t: Tester<S>, selector: str) -> str needs { std.test.Asserts } {
+    let n = t.page.must_find(selector)
+    let out = ""
+    for word in t.page.doc.dom.inner_text(n).replace("\n", " ").split(" ") {
+        if word.len() == 0 { continue }
+        if out.len() > 0 { out.push(" ") }
+        out.push(word)
+    }
+    out
+}
+
+/// What a field holds, or "true" and "false" for a check box or radio.
+pub fn Tester.value<S>(mut t: Tester<S>, selector: str) -> str needs { std.test.Asserts } {
+    let n = t.page.must_find(selector)
+    t.page.doc.dom.held(n)
+}
+
+/// How many elements match.
+pub fn Tester.count<S>(mut t: Tester<S>, selector: str) -> u64 {
+    t.page.settle()
+    let s = Sheet.new()
+    let _ = s.add("$selector { color: red }")
+    let found: Vec<u32> = []
+    let out: u64 = 0
+    for i in 0..t.page.doc.dom.nodes.len() {
+        if t.page.doc.dom.nodes[i].el == .Text { continue }
+        s.matching(t.page.doc.dom, i.to_u32(), 0.0, mut found)
+        if found.len() > 0 { out += 1 }
+    }
+    out
+}
+
+/// Whether an element is in the page and can be seen.
+pub fn Tester.is_visible<S>(mut t: Tester<S>, selector: str) -> bool needs { std.test.Asserts } {
+    let n = t.page.find(selector)
+    n != NONE && !t.page.area_of(n).is_empty()
+}
+
+/// Draws a page with the fonts of this machine and returns a PNG file.
+pub fn snapshot<S: std.Json + std.Storable>(html: str, state: S, window: Window, scale: f32) -> Vec<u8> needs { std.sys.Fs, std.sys.Env } {
+    let p = Page.new(html, window.css, std.json.encode(state), Fonts.system(wanted_fonts(html, window.css)), (window.w.to_f32() * scale).to_i64(), (window.h.to_f32() * scale).to_i64(), scale)
+    p.load_pictures()
+    let _ = p.frame()
+    write_png(Picture { w: p.canvas.size.w.to_u32(), h: p.canvas.size.h.to_u32(), pixels: p.canvas.px.clone() })
+}
+
+/// Moves the pointer to a place of the page, in CSS pixels.
+pub fn Tester.move_to<S>(mut t: Tester<S>, x: i64, y: i64) { t.page.pointer_move(x, y) }
+
+/// Turns the wheel over a place of the page, in CSS pixels. Down is positive.
+pub fn Tester.scroll<S>(mut t: Tester<S>, x: i64, y: i64, dy: f32) { t.page.wheel(x, y, 0.0, dy) }
+
+/// Draws what changed since the last time and returns how many pixels that was.
+pub fn Tester.redraw<S>(mut t: Tester<S>) -> i64 {
+    let out: i64 = 0
+    for a in t.page.frame() { out += a.size() }
+    out
+}

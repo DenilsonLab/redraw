@@ -1,0 +1,89 @@
+namespace redraw_ui
+
+/// The look of the element with id `x`.
+priv fn look_of(html: str, css: str) -> Look {
+    let d = Dom.build(Template.parse(html), Data.parse("{}"))
+    let sheet = Sheet.new()
+    let _ = sheet.add(css)
+    let s = Styles {}
+    s.prepare(1.0, 800.0, 600.0)
+    s.assign(sheet, mut d)
+    for n in d.nodes { if n.id == "x" { return s.looks[n.style.to_u64()] } }
+    Look {}
+}
+
+priv fn first_slip(css: str) -> str {
+    let s = Sheet.new()
+    let slips = s.add(css)
+    if slips.len() == 0 { "" } else { slips[0].message.clone() }
+}
+
+test "the most specific rule wins, then the last, then !important" {
+    let html = "<div class=\"a b\"><p id=\"x\" class=\"c\">t</p></div>"
+    assert look_of(html, "p.c { width: 1px } p { width: 2px } .c { width: 3px }").width == Len.px(1.0)
+    assert look_of(html, "p { width: 1px } p { width: 2px }").width == Len.px(2.0)
+    assert look_of(html, "p { width: 1px !important } #x { width: 2px }").width == Len.px(1.0)
+    assert look_of("<p id=x style='width: 9px'>t</p>", "#x { width: 2px }").width == Len.px(9.0)
+}
+
+test "ancestors, children and positions" {
+    let html = "<div class=\"a\"><ul><li>1</li><li id=\"x\">2</li></ul></div>"
+    let on = Len.px(1.0)
+    assert look_of(html, ".a li { width: 1px }").width == on && look_of(html, ".a > li { width: 1px }").width != on
+    assert look_of(html, "ul > li { width: 1px }").width == on && look_of(html, "body>div>ul>li { width: 1px }").width == on
+    assert look_of(html, "li:last-child { width: 1px }").width == on && look_of(html, "li:first-child { width: 1px }").width != on
+    assert look_of(html, "li:nth-child(even) { width: 1px }").width == on && look_of(html, "li:nth-child(2n+1) { width: 1px }").width != on
+    assert look_of("<input id=x type=checkbox checked>", "input[type=\"checkbox\"]:checked { width: 1px }").width == on
+}
+
+test "units, shorthands and inheritance" {
+    let l = look_of("<div><p id=x>t</p></div>", "div { font-size: 20px; color: #f00; width: 5px } p { padding: 1em 2px; margin: 0 auto; width: 50vw; height: 10% }")
+    assert l.size == 20.0 && l.color == redraw.rgb(255, 0, 0)
+    assert l.padding[0] == Len.px(20.0) && l.padding[3] == Len.px(2.0) && l.margin[1] == Len {} && l.margin[2] == Len.px(0.0)
+    assert l.width == Len.px(400.0) && l.height == Len { unit: .Pct, v: 10.0 }
+    let f = look_of("<p id=x>t</p>", "p { flex: 1; border: 1px solid rgb(0 0 255 / 50%); border-radius: 4px 8px }")
+    assert f.grow == 1.0 && f.basis == Len.px(0.0) && f.border[2] == 1.0 && f.border_color[0] == redraw.rgba(0, 0, 255, 128)
+    assert f.radius[0] == 4.0 && f.radius[3] == 8.0
+}
+
+test "variables, even nested, declared later or missing" {
+    let css = "p { width: var(--w) } :root { --w: var(--v); --v: 7px } .dark { --v: 9px }"
+    assert look_of("<p id=x>t</p>", css).width == Len.px(7.0)
+    assert look_of("<div class=dark><p id=x>t</p></div>", "p { width: var(--v) } :root { --v: 7px } .dark { --v: 9px }").width == Len.px(9.0)
+    assert look_of("<p id=x>t</p>", "p { width: var(--none, 3px); color: var(--a) } p { --a: var(--a) }").width == Len.px(3.0)
+}
+
+test "media rules depend on the width of the window" {
+    assert look_of("<p id=x>t</p>", "@media (max-width: 500px) { p { width: 1px } } p { height: 2px }").width == Len {}
+    let l = look_of("<p id=x>t</p>", "@media (min-width: 500px) and (max-width: 900px) { p { width: 1px } } p { height: 2px }")
+    assert l.width == Len.px(1.0) && l.height == Len.px(2.0)
+}
+
+test "mistakes in CSS explain the fix" {
+    assert first_slip("p { colr: red }") == "Unknown property \"colr\". Did you mean \"color\"?"
+    assert first_slip("p { color: 12px }").starts_with("\"12px\" is not valid for color. Use a color such as")
+    assert first_slip("p { width: 12 }") == "\"12\" is not valid for width."
+    assert first_slip("p { transition: all 1s }").contains("not supported")
+    assert first_slip("p { color: red").contains("closing }")
+    assert first_slip("p:foo { color: red }").contains("selector")
+    assert first_slip("/* a { } */ p { color: red; } ") == ""
+}
+
+test "conditions, lists and bindings fill the page" {
+    let t = Template.parse("<li each=\"x, i in xs\" class:on=\"x.done\">{i}:{x.t}</li><p if=\"n > 1 && !off\">{xs.length}</p><input bind=\"n\"><b if=\"off\">no</b>")
+    let d = Dom.build(t, Data.parse(r#"{"xs":[{"t":"<b>","done":false},{"t":"{n}","done":true}],"n":2,"off":false}"#))
+    assert d.problems.len() == 0 && d.inner_text(0) == "0:<b>1:{n}2"
+    assert d.node(2).classes.len() == 0 && d.node(4).classes[0] == "on" && d.node(d.nodes.len().to_u32() - 1).value == "2"
+}
+
+test "a name that is not in the state is a mistake" {
+    let d = Dom.build(Template.parse("<p>\n{cout}</p>"), Data.parse(r#"{"count":1}"#))
+    assert d.problems.len() == 1 && d.problems[0].text() == "1:4: The state has no \"cout\". Did you mean \"count\"?"
+}
+
+test "keys follow the items of a list" {
+    let t = Template.parse("<p each=\"x in xs\" key=\"x\">{x}</p>")
+    let a = Dom.build(t, Data.parse(r#"{"xs":["a","b"]}"#))
+    let b = Dom.build(t, Data.parse(r#"{"xs":["b"]}"#))
+    assert a.node(4).key == b.node(2).key && a.node(2).key != b.node(2).key
+}

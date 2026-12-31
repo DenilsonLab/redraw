@@ -1,0 +1,129 @@
+namespace redraw_ui
+
+/// A picker over the folder `ui` of this repository.
+priv fn opened(ask: Ask) -> Tester<Picker> needs { std.sys.Fs, std.test.Asserts } {
+    let here = std.sys.Fs.resolve(".") catch { _ => "." }
+    Tester.new(PICKER, Picker.new(ask, std.path.join(here, "ui"), here, false))
+}
+
+test "a file is found by part of its name" {
+    provide { std.sys.SystemFs } {
+        let t = opened(Ask { save: false, event: "e", kinds: endings("md") })
+        assert t.problems() == "" && t.count(".place") == 4 && t.text(".muted") == "Files: md"
+        t.type_in("#typed", "guide", pick_on)
+        assert t.count(".place") == 1
+        t.press("enter", pick_on)
+        assert t.state.over && t.state.path.ends_with("/ui/GUIDE.md")
+    }
+}
+
+test "folders come first and open with a click, and a file with two" {
+    provide { std.sys.SystemFs } {
+        let t = opened(Ask { save: false, event: "e" })
+        t.click("#up", pick_on)
+        assert t.state.shown[0].folder
+        let folder = t.state.folder.clone()
+        t.click(".place", pick_on)
+        assert t.state.folder == std.path.join(folder, "bench")
+        t.click("#home", pick_on)
+        assert t.state.folder == folder
+        t.type_in("#typed", "licen", pick_on)
+        t.click(".place", pick_on)
+        assert !t.state.over && t.count(".place.on") == 1
+        t.click(".place", pick_on)
+        assert t.state.path == std.path.join(folder, "LICENSE")
+    }
+}
+
+test "a path can be written, and mistakes are told" {
+    provide { std.sys.SystemFs } {
+        let t = opened(Ask { save: false, event: "e" })
+        t.type_in("#typed", "nothing-like-this", pick_on)
+        assert t.is_visible(".none")
+        t.press("enter", pick_on)
+        assert t.text(".mistake").contains("nothing-like-this")
+        t.type_in("#typed", "/nowhere/x", pick_on)
+        t.press("enter", pick_on)
+        assert t.text(".mistake") == "There is no file /nowhere/x."
+        t.type_in("#typed", "../docs", pick_on)
+        t.press("enter", pick_on)
+        assert t.state.folder.ends_with("/docs") && !t.state.over
+        t.type_in("#typed", "~/README.md", pick_on)
+        t.press("enter", pick_on)
+        assert t.state.over && t.state.path.ends_with("/README.md")
+    }
+}
+
+test "saving adds the ending and asks before replacing" {
+    provide { std.sys.SystemFs } {
+        let t = opened(Ask { save: true, event: "e", name: "GUIDE", kinds: endings("*.md") })
+        assert t.value("#typed") == "GUIDE"
+        t.press("enter", pick_on)
+        assert !t.state.over && t.text("h3") == "Replace GUIDE.md?"
+        t.press("escape", pick_on)
+        assert !t.state.replacing && t.state.path == ""
+        t.press("enter", pick_on)
+        t.click("#replace", pick_on)
+        assert t.state.over && t.state.path.ends_with("/ui/GUIDE.md")
+        let new = opened(Ask { save: true, event: "e", name: "new", kinds: endings("md") })
+        new.click("#save", pick_on)
+        assert new.state.over && new.state.path.ends_with("/ui/new.md")
+        let lost = opened(Ask { save: true, event: "e", name: "nowhere/new" })
+        lost.press("enter", pick_on)
+        assert lost.text(".mistake").starts_with("There is no folder")
+        lost.click("#cancel", pick_on)
+        assert lost.state.over && lost.state.path == ""
+    }
+}
+
+priv fn on_files(mut s: Demo, move e: Event, mut c: Ctl) {
+    match e.name {
+        "open" => c.open_file("opened", "txt"),
+        "opened" => s.name = "${e.arg} in ${e.value}",
+        "tick" => s.level += 1,
+        "closing" => if s.dark { c.stay() },
+        _ => {}
+    }
+}
+
+test "the picker takes the place of the page and gives it back" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let state = Demo { dark: true }
+        let page = Page.new("<button id=o onclick=open>Open</button><p>{name}</p>", "", std.json.encode(state), Fonts.pixel(), 400, 300, 1.0)
+        let l = Life { page, state, ctl: Ctl {}, tick_ms: 0, last: 0, home: std.sys.Fs.resolve(".")? }
+        let _ = l.page.frame()
+        l.enter_picker(Ask { save: false, event: "opened" })
+        let _ = l.page.frame()
+        l.happen(.Resize { w: 500, h: 350 }, on_files)
+        l.happen(.Text("README.md"), on_files)
+        l.below[0].events.push(Event { name: "tick" })
+        l.tell(on_files)
+        assert l.below.len() == 1 && l.state.level == 21
+        l.happen(.Press { key: .Enter, mods: Mods {} }, on_files)
+        assert l.below.len() == 0 && l.page.canvas.size.w == 500
+        assert l.state.name.starts_with("README.md in /") && l.folder.len() > 1
+        // The program refuses to close while it is dark, unless the window is gone.
+        l.happen(.Close, on_files)
+        assert l.goes_on(false, on_files) && !l.ctl.closing
+        l.happen(.Close, on_files)
+        assert !l.goes_on(true, on_files)
+        l.state.dark = false
+        assert !l.goes_on(false, on_files)
+    }
+}
+
+test "a program is tested without choosing real files" {
+    let t = Tester.new("<button id=o onclick=open>Open</button><p>{name}</p>", Demo {})
+    t.click("#o", on_files)
+    assert t.asks_file()
+    t.pick_file("/tmp/a.txt", on_files)
+    assert t.text("p") == "a.txt in /tmp/a.txt" && !t.asks_file()
+}
+
+test "the endings for the window of Windows" {
+    assert endings(" png, .JPG *.gif") == ["png", "jpg", "gif"] && endings("").len() == 0
+    let kinds = win_kinds(["a", "b"])
+    // Two pairs of text, each ended by a zero, and one more at the end.
+    assert kinds.len() == 8 + 8 + 4 + 4 + 1 && kinds[7] == 0 && kinds[kinds.len() - 1] == 0 && kinds[kinds.len() - 2] == 0
+    assert folder_of("/a/b.txt") == "/a" && folder_of("/b.txt") == "/" && folder_of("/") == "/"
+}

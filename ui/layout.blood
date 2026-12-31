@@ -1,0 +1,1299 @@
+/// Decides where everything goes: blocks, lines of text, flex, grid, tables and absolute boxes.
+///
+/// `natural` answers how tall a box is at some width, and `place` puts it. Both share the same
+/// code (`inside`), which only writes positions when `commit` is true. Answers are remembered per
+/// box, so nesting containers doesn't repeat work.
+namespace redraw_ui
+
+/// Everything the layout reads.
+struct Doc {
+    dom: Dom
+    styles: Styles
+    fonts: Fonts
+    pictures: Pictures
+    /// The normal and bold faces of each `styles.fonts`.
+    faces: Vec<(u32, u32)>
+}
+
+fn Doc.look(d: Doc, n: u32) -> view Look { d.styles.looks[d.dom.nodes[n.to_u64()].style.to_u64()] }
+
+/// The look of an item of a flex or grid box. A text there is a plain box.
+fn Doc.item_look(d: Doc, n: u32) -> Look {
+    if d.dom.node(n).el == .Text { return Look { display: .Block } }
+    d.styles.looks[d.dom.nodes[n.to_u64()].style.to_u64()]
+}
+
+fn Doc.face(d: Doc, look: Look) -> u32 {
+    let i = look.font.to_u64()
+    if i >= d.faces.len() { return 0 }
+    if look.bold { d.faces[i].1 } else { d.faces[i].0 }
+}
+
+fn Doc.find_faces(mut d: Doc) {
+    for i in d.faces.len()..d.styles.fonts.len() {
+        d.faces.push((d.fonts.face(d.styles.fonts[i], false), d.fonts.face(d.styles.fonts[i], true)))
+    }
+}
+
+/// The height of a line, and how far below its top the letters stand.
+fn Doc.line(d: Doc, look: Look) -> (f32, f32) {
+    let (up, down) = d.fonts.heights(d.face(look), look.size)
+    let h = look.line.or_zero(look.size)
+    (h, (h - up - down) / 2.0 + up)
+}
+
+/// A border box, relative to the border box of its parent. For children of an inline element, the
+/// parent is the block that contains the line.
+@derive(Copy)
+struct Box {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    w: f32 = 0.0
+    h: f32 = 0.0
+    /// The size of the contents, which can be larger than the box.
+    inner_w: f32 = 0.0
+    inner_h: f32 = 0.0
+    /// The baseline of the first line, from the top. 0 if there is no text.
+    base: f32 = 0.0
+    /// The narrowest and widest it wants to be. -1 if not known yet.
+    min: f32 = -1.0
+    max: f32 = -1.0
+    /// The last answer of `natural`.
+    asked_w: f32 = -1.0
+    asked_h: f32 = 0.0
+    asked_base: f32 = 0.0
+    /// On the first node of a group of inline nodes: its pieces and runs.
+    pieces_from: u32 = 0xffffffff
+    pieces_to: u32 = 0
+    runs_from: u32 = 0
+    runs_to: u32 = 0
+}
+
+@derive(Copy, Eq, Show)
+enum PieceKind { Word, Space, Break, Atom, Out }
+
+/// A word, a space or a box in a line. No line can break before a `glued` one.
+@derive(Copy)
+struct Piece { kind: PieceKind, node: u32, from: u32, to: u32, w: f32, glued: bool, whole: bool }
+
+/// Part of a text node on one line. `x` and `y`, on the baseline, are relative to the parent box.
+@derive(Copy)
+struct Run { node: u32, from: u32, to: u32, x: f32, y: f32, w: f32, dots: bool }
+
+struct Layout {
+    boxes: Vec<Box> = []
+    pieces: Vec<Piece> = []
+    runs: Vec<Run> = []
+    /// Absolute boxes, placed after everything else, and where they would have gone.
+    later: Vec<(u32, f32, f32)> = []
+    w: f32 = 0.0
+    h: f32 = 0.0
+}
+
+/// Lays out the whole page for a window of `w` by `h`.
+fn Layout.run(mut l: Layout, doc: Doc, w: f32, h: f32) {
+    let fresh = Box {}
+    l.boxes.clear()
+    l.boxes.reserve(doc.dom.nodes.len())
+    for _i in 0..doc.dom.nodes.len() { l.boxes.push(fresh) }
+    l.pieces.clear()
+    l.runs.clear()
+    l.later.clear()
+    l.w = w
+    l.h = h
+    l.place(doc, 0, 0.0, 0.0, w, h, true)
+    let i: u64 = 0
+    while i < l.later.len() {
+        let (n, x, y) = l.later[i]
+        l.place_out(doc, n, x, y)
+        i += 1
+    }
+}
+
+/// The corner of a box in the page, before any scrolling.
+fn Layout.origin(l: Layout, doc: Doc, n: u32) -> (f32, f32) {
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    let at = n
+    while at != NONE {
+        x += l.boxes[at.to_u64()].x
+        y += l.boxes[at.to_u64()].y
+        at = doc.dom.node(at).parent
+    }
+    (x, y)
+}
+
+/// Padding and border of each side.
+priv fn edges(k: Look, whole: f32) -> [f32; 4] {
+    let out: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    for i: u64 in 0..4 { out[i] = std.num.max(k.padding[i].or_zero(whole), 0.0f32) + k.border[i] }
+    out
+}
+
+/// Like `of`, when what a percentage refers to may not be known yet.
+fn Len.known(l: Len, whole: Option<f32>) -> Option<f32> {
+    if l.unit == .Pct && whole.is_none() { .None } else { l.of(whole ?? 0.0) }
+}
+
+priv fn either(a: Option<f32>, b: Option<f32>) -> Option<f32> { if a.is_some() { a } else { b } }
+
+priv fn limit(v: f32, low: Len, high: Len, whole: Option<f32>) -> f32 {
+    let out = v
+    if high.known(whole) is .Some(m) { out = std.num.min(out, m) }
+    if low.known(whole) is .Some(m) { out = std.num.max(out, m) }
+    std.num.max(out, 0.0f32)
+}
+
+/// Bytes of the character that starts with `b`.
+@inline priv fn char_len(b: u8) -> u64 { if b < 0xc0 { 1 } else if b < 0xe0 { 2 } else if b < 0xf0 { 3 } else { 4 } }
+
+@inline priv fn tail(s: str, i: u64) -> u32 { (s.byte(i) & 63).to_u32() }
+
+/// The character at byte `i`.
+@inline priv fn char_from(s: str, i: u64) -> u32 {
+    let b = s.byte(i).to_u32()
+    if b < 0x80 { return b }
+    if b < 0xe0 { return ((b & 31) << 6) | tail(s, i + 1) }
+    if b < 0xf0 { return ((b & 15) << 12) | (tail(s, i + 1) << 6) | tail(s, i + 2) }
+    ((b & 7) << 18) | (tail(s, i + 1) << 12) | (tail(s, i + 2) << 6) | tail(s, i + 3)
+}
+
+/// True for absolute and fixed boxes. A text has the look of its parent, but it isn't one.
+fn Doc.is_out(d: Doc, n: u32) -> bool {
+    let p = d.look(n).position
+    (p == .Absolute || p == .Fixed) && d.dom.node(n).el != .Text
+}
+
+/// True for elements that go in a line, next to text.
+fn Doc.is_inline(d: Doc, n: u32) -> bool {
+    match d.dom.node(n).el { .Text | .Break => return true, _ => {} }
+    let k = d.look(n)
+    k.display == .Inline || k.display == .InlineBlock
+}
+
+/// An inline element with a background, border or padding acts as one box.
+fn Doc.is_atom(d: Doc, n: u32) -> bool {
+    match d.dom.node(n).el {
+        .Text | .Break => return false,
+        .Field | .Area | .Select | .Check | .Radio | .Range | .Progress | .Image | .Button => return true,
+        _ => {}
+    }
+    let k = d.look(n)
+    if k.display == .InlineBlock { return true }
+    if k.background != 0 || k.position == .Relative { return true }
+    for i: u64 in 0..4 {
+        if k.border[i] > 0.0 || k.padding[i].v > 0.0 || k.margin[i].v != 0.0 { return true }
+    }
+    false
+}
+
+fn Doc.is_blank(d: Doc, n: u32) -> bool {
+    let node = d.dom.node(n)
+    if node.el != .Text { return false }
+    for i in 0..node.text.len() { if node.text.byte(i) > ' ' { return false } }
+    true
+}
+
+/// The size of the contents of a control or picture, which has no children to measure.
+fn Doc.control(d: Doc, n: u32, k: Look, room: f32) -> Option<(f32, f32)> {
+    let node = d.dom.node(n)
+    let line = k.line.or_zero(k.size)
+    let em = k.size
+    match node.el {
+        .Field => .Some((em * 13.0, line)),
+        .Area => .Some((em * 20.0, line * d.dom.number(n, "rows", 3.0).to_f32())),
+        .Select => {
+            let w = em * 4.0
+            for o in d.dom.options(n) { w = std.num.max(w, d.fonts.text_width(d.face(k), d.dom.inner_text(o).trim(), em, k.letter)) }
+            .Some((std.f32.ceil(w) + em * 1.5, line))
+        }
+        .Check | .Radio => .Some((em, em)),
+        .Range => .Some((em * 12.0, em * 1.3)),
+        .Progress => .Some((em * 12.0, em * 0.5)),
+        .Image => {
+            let p = d.pictures.find(d.dom.attr(n, "src") ?? "")
+            let w: f32 = 0.0
+            let h: f32 = 0.0
+            if p != NONE {
+                w = d.pictures.list[p.to_u64()].w.to_f32() * d.styles.scene.scale
+                h = d.pictures.list[p.to_u64()].h.to_f32() * d.styles.scene.scale
+            }
+            let given_w = d.dom.number(n, "width", 0.0).to_f32() * d.styles.scene.scale
+            let given_h = d.dom.number(n, "height", 0.0).to_f32() * d.styles.scene.scale
+            let shape = if w > 0.0 { h / w } else { 1.0 }
+            if given_w > 0.0 { w = given_w; h = if given_h > 0.0 { given_h } else { w * shape } } else if given_h > 0.0 { h = given_h; w = if shape > 0.0 { h / shape } else { 0.0 } }
+            // Keeps its shape when it has to be narrower or wider.
+            if room >= 0.0 && w > 0.0 { return .Some((room, h * room / w)) }
+            if k.height.unit == .Px && h > 0.0 { return .Some((w * k.height.v / h, k.height.v)) }
+            .Some((w, h))
+        }
+        _ => .None,
+    }
+}
+
+/// The least and most width a box wants, with its padding and border.
+fn Layout.wants(mut l: Layout, doc: Doc, n: u32) -> (f32, f32) {
+    let known = l.boxes[n.to_u64()]
+    if known.max >= 0.0 { return (known.min, known.max) }
+    let k = doc.look(n)
+    let out = l.contents_want(doc, n, k)
+    if doc.dom.node(n).el == .Text {
+        // Its look is that of its parent, whose size isn't its own.
+        l.boxes[n.to_u64()].min = out.0
+        l.boxes[n.to_u64()].max = std.f32.ceil(out.1 - 0.01)
+        return (out.0, std.f32.ceil(out.1 - 0.01))
+    }
+    let e = edges(k, 0.0)
+    if k.width.unit == .Px { out = (k.width.v, k.width.v) } else { out = (out.0 + e[1] + e[3], out.1 + e[1] + e[3]) }
+    out = (limit(out.0, k.min_w, k.max_w, .None), std.f32.ceil(limit(out.1, k.min_w, k.max_w, .None) - 0.01))
+    l.boxes[n.to_u64()].min = out.0
+    l.boxes[n.to_u64()].max = out.1
+    out
+}
+
+fn Layout.contents_want(mut l: Layout, doc: Doc, n: u32, k: Look) -> (f32, f32) {
+    if doc.dom.node(n).el == .Text { return l.group_wants(doc, n, doc.dom.node(n).next) }
+    if doc.control(n, k, -1.0) is .Some(size) { return (if doc.dom.node(n).el == .Image { 0.0 } else { size.0 }, size.0) }
+    if k.display == .Table { return l.table_wants(doc, n) }
+    let low: f32 = 0.0
+    let high: f32 = 0.0
+    let count: u64 = 0
+    let c = doc.dom.node(n).first
+    while c != NONE {
+        let ck = doc.look(c)
+        let next = doc.dom.node(c).next
+        let part: (f32, f32) = (0.0, 0.0)
+        if doc.is_out(c) || ck.display == .None || doc.is_blank(c) { c = next; continue }
+        if k.display != .Flex && k.display != .Grid && doc.is_inline(c) {
+            next = l.group_end(doc, c)
+            part = l.group_wants(doc, c, next)
+        } else {
+            part = l.wants(doc, c)
+            if doc.dom.node(c).el != .Text {
+                let m = ck.margin[1].v * (if ck.margin[1].unit == .Px { 1.0 } else { 0.0 }) + ck.margin[3].v * (if ck.margin[3].unit == .Px { 1.0 } else { 0.0 })
+                part = (part.0 + m, part.1 + m)
+            }
+        }
+        if k.display == .Flex && k.row {
+            if k.wrap { low = std.num.max(low, part.0) } else { low += part.0 }
+            high += part.1
+        } else {
+            low = std.num.max(low, part.0)
+            high = std.num.max(high, part.1)
+        }
+        count += 1
+        c = next
+    }
+    if k.display == .Flex && k.row && count > 1 {
+        let gaps = k.gap_x * (count - 1).to_f32()
+        high += gaps
+        if !k.wrap { low += gaps }
+    }
+    if k.display == .Grid && k.columns != NONE {
+        let t = doc.styles.tracks[k.columns.to_u64()]
+        let cols = if t.fill > 0.0 { count } else { t.list.len() }
+        let gaps = k.gap_x * (std.num.max(cols, 1u64) - 1).to_f32()
+        if t.fill > 0.0 { return (t.fill, std.num.max(t.fill, high) * cols.to_f32() + gaps) }
+        let fixed: f32 = 0.0
+        let free: f32 = 0.0
+        for one in t.list { match one { .Fixed(len) => fixed += len.or_zero(0.0), _ => free += 1.0 } }
+        return (fixed + low * free + gaps, fixed + high * free + gaps)
+    }
+    (low, high)
+}
+
+/// The width of a box that is as narrow as its contents allow.
+fn Layout.fit(mut l: Layout, doc: Doc, n: u32, room: f32) -> f32 {
+    let (low, high) = l.wants(doc, n)
+    std.num.max(std.num.min(high, room), low)
+}
+
+/// The width of a child of a block or column of width `whole`.
+fn Layout.child_width(mut l: Layout, doc: Doc, n: u32, k: Look, whole: f32, stretch: bool) -> f32 {
+    let room = whole - k.margin[1].or_zero(whole) - k.margin[3].or_zero(whole)
+    let own = k.width.of(whole)
+    let w = own ?? if stretch && !doc.shrinks(n) { room } else { l.fit(doc, n, room) }
+    limit(w, k.min_w, k.max_w, .Some(whole))
+}
+
+/// The width of an item of a column or grid. There, buttons and fields do fill the line.
+fn Layout.item_width(mut l: Layout, doc: Doc, n: u32, k: Look, whole: f32, stretch: bool) -> f32 {
+    let fills = match doc.dom.node(n).el { .Button | .Field | .Area | .Select | .Range | .Progress => true, _ => false }
+    if !(fills && stretch && k.width.unit == .Auto) { return l.child_width(doc, n, k, whole, stretch) }
+    limit(whole - k.margin[1].or_zero(whole) - k.margin[3].or_zero(whole), k.min_w, k.max_w, .Some(whole))
+}
+
+/// Controls, pictures and tables don't fill the line on their own.
+fn Doc.shrinks(d: Doc, n: u32) -> bool {
+    match d.dom.node(n).el {
+        .Button | .Image | .Check | .Radio | .Select | .Field | .Area | .Range | .Progress | .Dialog => true,
+        _ => d.look(n).display == .Table || d.look(n).display == .InlineBlock,
+    }
+}
+
+/// The height of a box of width `w`. `whole` is what a percentage refers to, if known.
+fn Layout.height(mut l: Layout, doc: Doc, n: u32, w: f32, whole: Option<f32>) -> f32 {
+    let k = doc.item_look(n)
+    let own: Option<f32> = if k.height.unit == .Px { .Some(k.height.v) } else if k.height.unit == .Pct && whole is .Some(all) { k.height.of(all) } else { .None }
+    limit(own ?? l.natural(doc, n, w).0, k.min_h, k.max_h, whole)
+}
+
+/// The height that the contents need, and the baseline.
+fn Layout.natural(mut l: Layout, doc: Doc, n: u32, w: f32) -> (f32, f32) {
+    let known = l.boxes[n.to_u64()]
+    if known.asked_w == w { return (known.asked_h, known.asked_base) }
+    let k = doc.look(n)
+    let out: (f32, f32) = (0.0, 0.0)
+    if doc.dom.node(n).el == .Text {
+        out = l.lines(doc, k, n, doc.dom.node(n).next, w, 0.0, 0.0, false)
+    } else {
+        let e = edges(k, w)
+        let room = std.num.max(w - e[1] - e[3], 0.0f32)
+        if doc.control(n, k, if doc.dom.node(n).el == .Image { room } else { -1.0 }) is .Some(size) {
+            out = (size.1 + e[0] + e[2], doc.control_base(n, k, size.1, e))
+        } else {
+            let (h, base) = l.inside(doc, n, k, e[3], e[0], room, .None, false, false)
+            out = (h + e[0] + e[2], if base > 0.0 { base + e[0] } else { 0.0 })
+        }
+    }
+    l.boxes[n.to_u64()].asked_w = w
+    l.boxes[n.to_u64()].asked_h = out.0
+    l.boxes[n.to_u64()].asked_base = out.1
+    out
+}
+
+fn Doc.control_base(d: Doc, n: u32, k: Look, h: f32, e: [f32; 4]) -> f32 {
+    match d.dom.node(n).el {
+        .Field | .Area | .Select => e[0] + d.line(k).1,
+        .Check | .Radio | .Range | .Progress => e[0] + h / 2.0 + k.size * 0.35,
+        _ => 0.0,
+    }
+}
+
+/// Puts a box and everything in it. `sure` says that its height doesn't depend on its contents, so
+/// percentages of it make sense.
+fn Layout.place(mut l: Layout, doc: Doc, n: u32, x: f32, y: f32, w: f32, h: f32, sure: bool) {
+    let i = n.to_u64()
+    let k = doc.look(n)
+    l.boxes[i].x = x
+    l.boxes[i].y = y
+    l.boxes[i].w = w
+    l.boxes[i].h = h
+    if doc.dom.node(n).el == .Text {
+        // Its runs belong to the parent, so the box itself has no size.
+        l.boxes[i] = Box { w: 0.0, h: 0.0, x: 0.0, y: 0.0, ..l.boxes[i] }
+        let _ = l.lines(doc, k, n, doc.dom.node(n).next, w, x, y, true)
+        return
+    }
+    if k.position == .Relative {
+        l.boxes[i].x += k.inset[3].of(w) ?? -k.inset[1].or_zero(w)
+        l.boxes[i].y += k.inset[0].of(h) ?? -k.inset[2].or_zero(h)
+    }
+    let e = edges(k, w)
+    let cw = std.num.max(w - e[1] - e[3], 0.0f32)
+    let ch = std.num.max(h - e[0] - e[2], 0.0f32)
+    if doc.control(n, k, -1.0) is .Some(size) {
+        l.boxes[i].inner_w = cw
+        l.boxes[i].inner_h = ch
+        l.boxes[i].base = doc.control_base(n, k, size.1, e)
+        return
+    }
+    // Buttons and cells keep their contents in the middle.
+    let top = e[0]
+    let middle = doc.dom.node(n).el == .Button || k.display == .Cell
+    if middle && k.display != .Flex && k.display != .Grid { top += std.num.max((h - l.natural(doc, n, w).0) / 2.0, 0.0f32) }
+    let (used, base) = l.inside(doc, n, k, e[3], top, cw, .Some(ch), sure, true)
+    l.boxes[i].base = if base > 0.0 { base + top } else { 0.0 }
+    let right: f32 = cw
+    let c = doc.dom.node(n).first
+    while c != NONE {
+        let b = l.boxes[c.to_u64()]
+        if !doc.is_out(c) {
+            right = std.num.max(right, b.x + b.w - e[3])
+            for r in b.runs_from..b.runs_to { right = std.num.max(right, l.runs[r.to_u64()].x + l.runs[r.to_u64()].w - e[3]) }
+        }
+        c = doc.dom.node(c).next
+    }
+    l.boxes[i].inner_w = right
+    l.boxes[i].inner_h = std.num.max(used, ch)
+}
+
+/// Lays out the children in a content box at (x0, y0). Returns the height used and the baseline.
+fn Layout.inside(mut l: Layout, doc: Doc, n: u32, k: Look, x0: f32, y0: f32, w: f32, h: Option<f32>, sure: bool, commit: bool) -> (f32, f32) {
+    match k.display {
+        .Flex => l.flex(doc, n, k, x0, y0, w, h, sure, commit),
+        .Grid => l.grid(doc, n, k, x0, y0, w, h, sure, commit),
+        .Table => l.table(doc, n, x0, y0, w, commit),
+        _ => l.flow(doc, n, k, x0, y0, w, if sure { h } else { .None }, commit),
+    }
+}
+
+/// The first sibling after `c` that starts a new line.
+fn Layout.group_end(l: Layout, doc: Doc, c: u32) -> u32 {
+    let at = doc.dom.node(c).next
+    while at != NONE && (doc.is_inline(at) || doc.is_out(at) || doc.look(at).display == .None) { at = doc.dom.node(at).next }
+    at
+}
+
+fn Layout.flow(mut l: Layout, doc: Doc, n: u32, k: Look, x0: f32, y0: f32, w: f32, whole: Option<f32>, commit: bool) -> (f32, f32) {
+    let y: f32 = 0.0
+    let margin: f32 = 0.0
+    let base: f32 = 0.0
+    let c = doc.dom.node(n).first
+    while c != NONE {
+        let ck = doc.look(c)
+        let next = doc.dom.node(c).next
+        if ck.display == .None && doc.dom.node(c).el != .Text { c = next; continue }
+        if doc.is_out(c) {
+            if commit { l.later.push((c, x0, y0 + y + margin)) }
+            c = next
+            continue
+        }
+        if doc.is_inline(c) {
+            next = l.group_end(doc, c)
+            let (h, b) = l.lines(doc, k, c, next, w, x0, y0 + y + margin, commit)
+            if h > 0.0 {
+                y += margin
+                margin = 0.0
+                if base == 0.0 && b > 0.0 { base = y + b }
+                y += h
+            }
+        } else {
+            let cw = l.child_width(doc, c, ck, w, true)
+            let h = l.height(doc, c, cw, whole)
+            y += std.num.max(margin, ck.margin[0].or_zero(w))
+            margin = ck.margin[2].or_zero(w)
+            if base == 0.0 {
+                let b = l.natural(doc, c, cw).1
+                if b > 0.0 { base = y + b }
+            }
+            if commit {
+                let free = w - cw
+                let left = ck.margin[3].or_zero(w)
+                if ck.margin[3].unit == .Auto && free > 0.0 { left = if ck.margin[1].unit == .Auto { free / 2.0 } else { free - ck.margin[1].or_zero(w) } }
+                l.place(doc, c, x0 + left, y0 + y, cw, h, ck.height.unit == .Px || (ck.height.unit == .Pct && whole.is_some()))
+            }
+            y += h
+        }
+        c = next
+    }
+    (std.num.max(y + margin, 0.0f32), base)
+}
+
+// Lines of text
+
+/// The pieces of the inline nodes from `first` up to `stop`, as a range of `l.pieces`.
+fn Layout.group(mut l: Layout, doc: Doc, first: u32, stop: u32) -> (u64, u64) {
+    let b = l.boxes[first.to_u64()]
+    if b.pieces_from != NONE { return (b.pieces_from.to_u64(), b.pieces_to.to_u64()) }
+    // Boxes in the line may need pieces of their own, so those go first.
+    let atoms: Vec<Piece> = []
+    let state = Joint { space: true, glued: false }
+    l.collect(doc, first, stop, mut state, mut atoms)
+    let from = l.pieces.len()
+    for p in atoms { l.pieces.push(p) }
+    l.boxes[first.to_u64()].pieces_from = from.to_u32()
+    l.boxes[first.to_u64()].pieces_to = l.pieces.len().to_u32()
+    (from, l.pieces.len())
+}
+
+/// What the previous piece leaves behind: a space swallows the next ones, a word sticks to the next.
+struct Joint { space: bool, glued: bool }
+
+fn Layout.collect(mut l: Layout, doc: Doc, first: u32, stop: u32, mut j: Joint, mut out: Vec<Piece>) {
+    let c = first
+    while c != stop && c != NONE {
+        let node = doc.dom.node(c)
+        let k = doc.look(c)
+        if node.el == .Text {
+            doc.collect_text(c, k, mut j, mut out)
+        } else if node.el == .Break {
+            out.push(Piece { kind: .Break, node: c, from: 0, to: 0, w: 0.0, glued: true, whole: true })
+            j = Joint { space: true, glued: false }
+        } else if k.display == .None {
+        } else if doc.is_out(c) {
+            out.push(Piece { kind: .Out, node: c, from: 0, to: 0, w: 0.0, glued: true, whole: true })
+        } else if doc.is_atom(c) {
+            out.push(Piece { kind: .Atom, node: c, from: 0, to: 0, w: 0.0, glued: j.glued && k.space == .NoWrap, whole: true })
+            j = Joint { space: false, glued: false }
+        } else {
+            l.collect(doc, node.first, NONE, mut j, mut out)
+        }
+        c = node.next
+    }
+}
+
+fn Doc.collect_text(d: Doc, n: u32, k: Look, mut j: Joint, mut out: Vec<Piece>) {
+    let text = d.dom.node(n).text
+    let face = d.face(k)
+    let keep = k.space == .Pre || k.space == .PreWrap
+    let solid = k.space == .Pre || k.space == .NoWrap
+    let i: u64 = 0
+    let from: u64 = 0
+    let w: f32 = 0.0
+    let blank = d.fonts.advance(face, ' ', k.size) + k.letter
+    while i <= text.len() {
+        let c: u32 = 0
+        let step: u64 = 1
+        if i < text.len() {
+            let b = text.byte(i)
+            if b < 128 { c = b.to_u32() } else {
+                step = char_len(b)
+                c = char_from(text, i)
+            }
+        }
+        let space = c == ' ' || c == '\n' || c == '\t' || c == '\r'
+        // Chinese and Japanese can break between any two characters.
+        let wide = c >= 0x2e80 && c < 0xfb00
+        if (space || wide || i == text.len()) && i > from {
+            out.push(Piece { kind: .Word, node: n, from: from.to_u32(), to: i.to_u32(), w, glued: j.glued, whole: solid })
+            j = Joint { space: false, glued: !wide || solid }
+            from = i
+            w = 0.0
+        }
+        if i == text.len() { return }
+        if space {
+            from = i + step
+            if keep && c == '\n' {
+                out.push(Piece { kind: .Break, node: n, from: i.to_u32(), to: i.to_u32(), w: 0.0, glued: true, whole: true })
+                j = Joint { space: false, glued: false }
+            } else if keep || !j.space {
+                let wide_tab: f32 = if keep && c == '\t' { 4.0 } else { 1.0 }
+                out.push(Piece { kind: .Space, node: n, from: i.to_u32(), to: (i + 1).to_u32(), w: blank * wide_tab, glued: true, whole: solid })
+                j = Joint { space: true, glued: solid }
+            }
+        } else {
+            w += d.fonts.advance(face, c, k.size) + k.letter
+        }
+        i += step
+    }
+}
+
+fn Layout.atom_wants(mut l: Layout, doc: Doc, n: u32) -> (f32, f32) {
+    let k = doc.look(n)
+    let m = (if k.margin[1].unit == .Px { k.margin[1].v } else { 0.0 }) + (if k.margin[3].unit == .Px { k.margin[3].v } else { 0.0 })
+    let (low, high) = l.wants(doc, n)
+    (low + m, high + m)
+}
+
+fn Layout.group_wants(mut l: Layout, doc: Doc, first: u32, stop: u32) -> (f32, f32) {
+    let (from, to) = l.group(doc, first, stop)
+    let low: f32 = 0.0
+    let high: f32 = 0.0
+    let word: f32 = 0.0
+    let line: f32 = 0.0
+    let tail: f32 = 0.0
+    for i in from..to {
+        let p = l.pieces[i]
+        let size: (f32, f32) = if p.kind == .Atom { l.atom_wants(doc, p.node) } else { (p.w, p.w) }
+        if p.kind == .Break { line = 0.0; word = 0.0; tail = 0.0; continue }
+        if !p.glued || (p.kind == .Space && !p.whole) { word = 0.0 }
+        if p.kind != .Space || p.whole { word += size.0 }
+        if p.kind == .Space { tail += size.1 } else {
+            line += tail + size.1
+            tail = 0.0
+        }
+        low = std.num.max(low, word)
+        high = std.num.max(high, line)
+    }
+    (low, high)
+}
+
+/// A line being filled.
+struct Line { x: f32, end: f32, above: f32, below: f32, runs: Vec<Run>, atoms: Vec<(u32, f32, f32, f32, f32)>, outs: Vec<(u32, f32)> }
+
+/// Breaks inline nodes in lines of width `w`. `k` is the look of the block that contains them.
+fn Layout.lines(mut l: Layout, doc: Doc, k: Look, first: u32, stop: u32, w: f32, x0: f32, y0: f32, commit: bool) -> (f32, f32) {
+    let (from, to) = l.group(doc, first, stop)
+    let runs: Vec<Run> = []
+    let (strut, strut_base) = doc.line(k)
+    let line = Line { x: 0.0, end: 0.0, above: strut_base, below: strut - strut_base, runs: [], atoms: [], outs: [] }
+    let y: f32 = 0.0
+    let base: f32 = 0.0
+    let room = w + 0.02
+    let last_node = NONE
+    let some = false
+    for i in from..to {
+        let p = l.pieces[i]
+        if p.kind == .Out {
+            if commit { line.outs.push((p.node, line.x)) }
+            continue
+        }
+        some = true
+        if p.kind == .Break {
+            if base == 0.0 { base = line.above }
+            y += l.end_line(doc, k, mut line, w, x0, y0 + y, commit, mut runs)
+            line.above = strut_base
+            line.below = strut - strut_base
+            some = i + 1 < to
+            continue
+        }
+        let size = p.w
+        if p.kind == .Atom { size = l.atom_width(doc, p.node, w) }
+        if !p.glued && line.end > 0.0 {
+            // The whole chain of pieces that can't be split must fit.
+            let chain = size
+            let q = i + 1
+            while q < to && l.pieces[q].glued && l.pieces[q].kind != .Space && l.pieces[q].kind != .Break {
+                chain += l.pieces[q].w
+                q += 1
+            }
+            if line.x + chain > room {
+                if base == 0.0 { base = line.above }
+                y += l.end_line(doc, k, mut line, w, x0, y0 + y, commit, mut runs)
+                line.above = strut_base
+                line.below = strut - strut_base
+            }
+        }
+        if p.kind == .Atom {
+            let ak = doc.look(p.node)
+            let mt = ak.margin[0].or_zero(w)
+            let mb = ak.margin[2].or_zero(w)
+            let aw = size - ak.margin[1].or_zero(w) - ak.margin[3].or_zero(w)
+            let h = l.height(doc, p.node, aw, .None)
+            let b = l.natural(doc, p.node, aw).1
+            if doc.dom.node(p.node).el == .Button { b += std.num.max((h - l.natural(doc, p.node, aw).0) / 2.0, 0.0f32) }
+            let up = if b > 0.0 { b } else { h }
+            line.above = std.num.max(line.above, up + mt)
+            line.below = std.num.max(line.below, h - up + mb)
+            if commit { line.atoms.push((p.node, line.x + ak.margin[3].or_zero(w), aw, h, up)) }
+            line.x += size
+            line.end = line.x
+            last_node = NONE
+            continue
+        }
+        if p.node != last_node {
+            let (lh, lb) = doc.line(doc.look(p.node))
+            line.above = std.num.max(line.above, lb)
+            line.below = std.num.max(line.below, lh - lb)
+            last_node = p.node
+        }
+        let start = p.from
+        if p.kind == .Word && !p.whole && line.x + size > room {
+            // A word longer than the line breaks anywhere.
+            let tk = doc.look(p.node)
+            let face = doc.face(tk)
+            let text = doc.dom.node(p.node).text
+            let at = p.from.to_u64()
+            let run_w: f32 = 0.0
+            while at < p.to.to_u64() {
+                let step = char_len(text.byte(at))
+                let cw = doc.fonts.advance(face, char_from(text, at), tk.size) + tk.letter
+                if line.x + run_w + cw > room && line.x + run_w > 0.0 {
+                    if commit { add_run(mut line.runs, p.node, start, at.to_u32(), line.x, run_w) }
+                    line.end = line.x + run_w
+                    if base == 0.0 { base = line.above }
+                    y += l.end_line(doc, k, mut line, w, x0, y0 + y, commit, mut runs)
+                    let (lh, lb) = doc.line(tk)
+                    line.above = std.num.max(strut_base, lb)
+                    line.below = std.num.max(strut - strut_base, lh - lb)
+                    start = at.to_u32()
+                    run_w = 0.0
+                }
+                run_w += cw
+                at += step
+            }
+            size = run_w
+        }
+        if commit { add_run(mut line.runs, p.node, start, p.to, line.x, size) }
+        line.x += size
+        if p.kind == .Word { line.end = line.x }
+    }
+    if some {
+        if base == 0.0 { base = line.above }
+        y += l.end_line(doc, k, mut line, w, x0, y0 + y, commit, mut runs)
+    } else {
+        for o in line.outs { l.later.push((o.0, x0 + o.1, y0 + y)) }
+    }
+    if commit {
+        l.boxes[first.to_u64()].runs_from = l.runs.len().to_u32()
+        for r in runs { l.runs.push(r) }
+        l.boxes[first.to_u64()].runs_to = l.runs.len().to_u32()
+    }
+    (y, base)
+}
+
+/// The width of a box in a line, with its margins.
+fn Layout.atom_width(mut l: Layout, doc: Doc, n: u32, whole: f32) -> f32 {
+    let k = doc.look(n)
+    l.child_width(doc, n, k, whole, false) + k.margin[1].or_zero(whole) + k.margin[3].or_zero(whole)
+}
+
+/// Continues the last run if this one follows it, so a line is few runs.
+priv fn add_run(mut runs: Vec<Run>, node: u32, from: u32, to: u32, x: f32, w: f32) {
+    if to <= from { return }
+    let last = runs.len()
+    if last > 0 && runs[last - 1].node == node && runs[last - 1].to == from {
+        runs[last - 1].to = to
+        runs[last - 1].w += w
+        return
+    }
+    runs.push(Run { node, from, to, x, y: 0.0, w, dots: false })
+}
+
+fn Layout.end_line(mut l: Layout, doc: Doc, k: Look, mut line: Line, w: f32, x0: f32, y0: f32, commit: bool, mut runs: Vec<Run>) -> f32 {
+    let h = line.above + line.below
+    if commit {
+        let free = std.num.max(w - line.end, 0.0f32)
+        let x = x0 + match k.align { .Center => free / 2.0, .End => free, _ => 0.0 }
+        if k.ellipsis && line.end > w + 0.02 { doc.cut_line(k, mut line, w) }
+        for i in 0..line.runs.len() {
+            let r = line.runs[i]
+            r.x += x
+            r.y = y0 + line.above
+            runs.push(r)
+        }
+        for a in line.atoms { l.place(doc, a.0, x + a.1, y0 + line.above - a.4, a.2, a.3, doc.look(a.0).height.unit == .Px) }
+        for o in line.outs { l.later.push((o.0, x + o.1, y0)) }
+    }
+    line.x = 0.0
+    line.end = 0.0
+    line.runs.clear()
+    line.atoms.clear()
+    line.outs.clear()
+    h
+}
+
+/// Shortens a line to end in "…".
+fn Doc.cut_line(d: Doc, k: Look, mut line: Line, w: f32) {
+    let room = w - d.fonts.advance(d.face(k), 0x2026, k.size)
+    for i in 0..line.runs.len() {
+        let r = line.runs[i]
+        if r.x + r.w <= room && i + 1 < line.runs.len() { continue }
+        let tk = d.look(r.node)
+        let text = d.dom.node(r.node).text
+        let x = r.x
+        let at = r.from.to_u64()
+        while at < r.to.to_u64() {
+            let step = d.fonts.advance(d.face(tk), char_from(text, at), tk.size) + tk.letter
+            if x + step > room { break }
+            x += step
+            at += char_len(text.byte(at))
+        }
+        line.runs[i].to = at.to_u32()
+        line.runs[i].w = x - r.x
+        line.runs[i].dots = true
+        line.runs.truncate(i + 1)
+        line.end = w
+        return
+    }
+}
+
+// Flex
+
+@derive(Copy)
+struct Item {
+    node: u32
+    /// Along the direction of the container: size, limits and margins.
+    main: f32
+    low: f32
+    high: f32
+    before: f32
+    after: f32
+    auto_before: bool
+    auto_after: bool
+    grow: f32
+    shrink: f32
+    /// Across.
+    cross: f32
+    base: f32
+    done: bool
+}
+
+fn Layout.flex(mut l: Layout, doc: Doc, n: u32, k: Look, x0: f32, y0: f32, w: f32, h: Option<f32>, sure: bool, commit: bool) -> (f32, f32) {
+    let items: Vec<Item> = []
+    let whole: Option<f32> = if sure { h } else { .None }
+    let huge: f32 = 1000000000.0
+    let c = doc.dom.node(n).first
+    while c != NONE {
+        let is_text = doc.dom.node(c).el == .Text
+        let ck = doc.item_look(c)
+        let next = doc.dom.node(c).next
+        if ck.display == .None || doc.is_blank(c) || doc.dom.node(c).el == .Break { c = next; continue }
+        if doc.is_out(c) {
+            if commit { l.later.push((c, x0, y0)) }
+            c = next
+            continue
+        }
+        let free_scroll = if k.row { ck.overflow_x != .Visible } else { ck.overflow_y != .Visible }
+        let it = Item { node: c, main: 0.0, low: 0.0, high: huge, before: 0.0, after: 0.0, auto_before: false, auto_after: false, grow: ck.grow, shrink: if is_text { 1.0 } else { ck.shrink }, cross: 0.0, base: 0.0, done: false }
+        if k.row {
+            it.before = ck.margin[3].or_zero(w)
+            it.after = ck.margin[1].or_zero(w)
+            it.auto_before = ck.margin[3].unit == .Auto
+            it.auto_after = ck.margin[1].unit == .Auto
+            let (least, most) = l.wants(doc, c)
+            let given = either(ck.basis.of(w), ck.width.of(w))
+            it.main = given ?? most
+            if ck.width.unit == .Px && !is_text {
+                let e = edges(ck, w)
+                least = std.num.min(l.contents_want(doc, c, ck).0 + e[1] + e[3], ck.width.v)
+            }
+            it.low = ck.min_w.of(w) ?? if free_scroll { 0.0 } else { std.num.min(least, ck.width.of(w) ?? least) }
+            it.high = ck.max_w.of(w) ?? huge
+        } else {
+            let cw = l.item_width(doc, c, ck, w, stretches(k, ck))
+            it.cross = cw
+            it.before = ck.margin[0].or_zero(w)
+            it.after = ck.margin[2].or_zero(w)
+            it.auto_before = ck.margin[0].unit == .Auto
+            it.auto_after = ck.margin[2].unit == .Auto
+            let given = either(ck.basis.known(whole), ck.height.known(whole))
+            // Without a height to share, `flex: 1` still makes room for its contents.
+            if given is .Some(b) && !(h.is_none() && ck.basis.unit == .Px && b == 0.0) { it.main = b } else { it.main = l.natural(doc, c, cw).0 }
+            it.low = ck.min_h.known(whole) ?? if free_scroll || given is .None { 0.0 } else { std.num.min(l.natural(doc, c, cw).0, ck.height.known(whole) ?? huge) }
+            if given is .None && !free_scroll && ck.min_h.known(whole) is .None { it.low = it.main }
+            it.high = ck.max_h.known(whole) ?? huge
+        }
+        it.main = std.num.max(std.num.min(it.main, it.high), it.low)
+        items.push(it)
+        c = next
+    }
+    if items.len() == 0 { return (0.0, 0.0) }
+    let gap = if k.row { k.gap_x } else { k.gap_y }
+    let gap_cross = if k.row { k.gap_y } else { k.gap_x }
+    let room: Option<f32> = if k.row { .Some(w) } else { h }
+    // Where each line of items ends.
+    let ends: Vec<u64> = []
+    if k.wrap && room is .Some(all) {
+        let x: f32 = 0.0
+        let from: u64 = 0
+        for i in 0..items.len() {
+            let size = items[i].main + items[i].before + items[i].after
+            if i > from && x + gap + size > all + 0.02 { ends.push(i); from = i; x = size } else { x += size + if i > from { gap } else { 0.0 } }
+        }
+    }
+    ends.push(items.len())
+    let sizes: Vec<f32> = []
+    let longest: f32 = 0.0
+    let base: f32 = 0.0
+    let from: u64 = 0
+    for end in ends {
+        let used = share(mut items, from, end, room, gap)
+        longest = std.num.max(longest, used)
+        let size: f32 = 0.0
+        let above: f32 = 0.0
+        let below: f32 = 0.0
+        for i in from..end {
+            let it = items[i]
+            let ck = doc.item_look(it.node)
+            if k.row {
+                it.cross = l.height(doc, it.node, it.main, whole)
+                it.base = l.natural(doc, it.node, it.main).1
+                let mt = ck.margin[0].or_zero(w)
+                let mb = ck.margin[2].or_zero(w)
+                if align_of(k, ck) == .Baseline && it.base > 0.0 {
+                    above = std.num.max(above, it.base + mt)
+                    below = std.num.max(below, it.cross - it.base + mb)
+                }
+                size = std.num.max(size, it.cross + mt + mb)
+                items[i] = it
+            } else {
+                size = std.num.max(size, it.cross + ck.margin[1].or_zero(w) + ck.margin[3].or_zero(w))
+            }
+        }
+        size = std.num.max(size, above + below)
+        // The first baseline of the container, for buttons and labels next to text.
+        if from == 0 {
+            if k.row {
+                for i in from..end {
+                    if base > 0.0 || items[i].base == 0.0 { continue }
+                    let ck = doc.look(items[i].node)
+                    base = match align_of(k, ck) { .Center => (size - items[i].cross) / 2.0, .End => size - items[i].cross, _ => 0.0 } + items[i].base
+                }
+            } else { base = l.natural(doc, items[0].node, items[0].cross).1 }
+        }
+        sizes.push(size)
+        from = end
+    }
+    let across: f32 = gap_cross * (sizes.len() - 1).to_f32()
+    for s in sizes { across += s }
+    if commit {
+        // Lines share the space that is left across.
+        let all: Option<f32> = if k.row { h } else { .Some(w) }
+        if all is .Some(a) {
+            let extra = (a - across) / sizes.len().to_f32()
+            if extra > 0.0 || sizes.len() == 1 { for i in 0..sizes.len() { sizes[i] += extra } }
+        }
+        let at: f32 = 0.0
+        let start: u64 = 0
+        for line in 0..ends.len() {
+            l.place_line(doc, k, items.view_of()[start..ends[line]], x0, y0, at, sizes[line], room ?? longest, gap, w, sure)
+            at += sizes[line] + gap_cross
+            start = ends[line]
+        }
+    }
+    (if k.row { across } else { longest }, base)
+}
+
+priv fn align_of(k: Look, child: Look) -> Align { if child.own == .Auto { k.items } else { child.own } }
+
+priv fn stretches(k: Look, child: Look) -> bool {
+    align_of(k, child) == .Stretch && child.margin[1].unit != .Auto && child.margin[3].unit != .Auto
+}
+
+/// Grows or shrinks items to fill `room`. Returns the space they use.
+priv fn share(mut items: Vec<Item>, from: u64, end: u64, room: Option<f32>, gap: f32) -> f32 {
+    let fixed = gap * (end - from - 1).to_f32()
+    for i in from..end { let it = items[i]; fixed += it.before + it.after }
+    if room is .Some(all) {
+        // Items that reach a limit leave, and the rest share again.
+        for _round in from..end {
+            let free = all - fixed
+            let weight: f32 = 0.0
+            let grow: f32 = 0.0
+            for i in from..end { let it = items[i]; free -= it.main }
+            let growing = free > 0.0
+            for i in from..end { let it = items[i]; if !it.done { weight += if growing { it.grow } else { it.shrink * it.main }; grow += it.grow } }
+            if std.f32.abs(free) < 0.01 || weight <= 0.0 { break }
+            if growing && grow < 1.0 { free *= grow }
+            let hit = false
+            for i in from..end {
+                let it = items[i]
+                if it.done { continue }
+                let part = if growing { it.grow } else { it.shrink * it.main }
+                let want = it.main + free * part / weight
+                let got = std.num.max(std.num.min(want, it.high), it.low)
+                if got != want { hit = true; items[i].done = true }
+                items[i].main = got
+            }
+            if !hit { break }
+        }
+    }
+    let used = fixed
+    for i in from..end { let it = items[i]; used += it.main }
+    used
+}
+
+fn Layout.place_line(mut l: Layout, doc: Doc, k: Look, items: [Item], x0: f32, y0: f32, at: f32, size: f32, room: f32, gap: f32, w: f32, sure: bool) {
+    let free = room - gap * (items.len() - 1).to_f32()
+    let autos: f32 = 0.0
+    let above: f32 = 0.0
+    for it in items {
+        free -= it.main + it.before + it.after
+        if it.auto_before { autos += 1.0 }
+        if it.auto_after { autos += 1.0 }
+        if k.row { above = std.num.max(above, it.base + doc.look(it.node).margin[0].or_zero(w)) }
+    }
+    let count = items.len().to_f32()
+    let pos: f32 = 0.0
+    let between = gap
+    if autos > 0.0 && free > 0.0 { autos = free / autos } else {
+        autos = 0.0
+        match k.justify {
+            .Center => pos = free / 2.0,
+            .End => pos = free,
+            .Between => if free > 0.0 && count > 1.0 { between += free / (count - 1.0) },
+            .Around => if free > 0.0 { pos = free / count / 2.0; between += free / count },
+            .Evenly => if free > 0.0 { pos = free / (count + 1.0); between += pos },
+            _ => {}
+        }
+    }
+    for it in items {
+        let is_text = doc.dom.node(it.node).el == .Text
+        let ck = doc.item_look(it.node)
+        let a = align_of(k, ck)
+        pos += it.before + if it.auto_before { autos } else { 0.0 }
+        // Sides across: before and after.
+        let (s0, s1) = if k.row { (ck.margin[0], ck.margin[2]) } else { (ck.margin[3], ck.margin[1]) }
+        let m0 = s0.or_zero(w)
+        let m1 = s1.or_zero(w)
+        let cross = it.cross
+        let given = if k.row { ck.height.unit != .Auto || is_text || doc.dom.node(it.node).el == .Image } else { true }
+        let stretched = a == .Stretch && !given && s0.unit != .Auto && s1.unit != .Auto
+        if stretched { cross = limit(size - m0 - m1, ck.min_h, ck.max_h, if sure { .Some(size) } else { .None }) }
+        let left = size - cross - m0 - m1
+        let off = m0 + if s0.unit == .Auto && s1.unit == .Auto { left / 2.0 } else if s0.unit == .Auto { left } else if s1.unit == .Auto { 0.0 } else {
+            match a { .Center => left / 2.0, .End => left, .Baseline => if k.row && it.base > 0.0 { above - it.base - m0 } else { 0.0 }, _ => 0.0 }
+        }
+        if k.row {
+            l.place(doc, it.node, x0 + pos, y0 + at + off, it.main, cross, stretched || ck.height.unit == .Px)
+        } else {
+            l.place(doc, it.node, x0 + at + off, y0 + pos, cross, it.main, sure || ck.height.unit == .Px)
+        }
+        pos += it.main + it.after + between + if it.auto_after { autos } else { 0.0 }
+    }
+}
+
+// Grid
+
+fn Layout.grid(mut l: Layout, doc: Doc, n: u32, k: Look, x0: f32, y0: f32, w: f32, h: Option<f32>, sure: bool, commit: bool) -> (f32, f32) {
+    let tracks: Vec<Track> = [.Share(1.0)]
+    if k.columns != NONE {
+        let t = doc.styles.tracks[k.columns.to_u64()]
+        if t.fill > 0.0 {
+            let count = std.num.max(std.f32.floor((w + k.gap_x + 0.02) / (t.fill + k.gap_x)).to_u64(), 1u64)
+            tracks = [Track.Share { n: 1.0 } for _i in 0..std.num.min(count, 1000u64)]
+        } else if t.list.len() > 0 { tracks = t.list.clone() }
+    }
+    let cols = tracks.len()
+    // Which cell each child goes in: (node, column, span, row).
+    let cells: Vec<(u32, u64, u64, u64)> = []
+    let col: u64 = 0
+    let row: u64 = 0
+    let c = doc.dom.node(n).first
+    while c != NONE {
+        let ck = doc.look(c)
+        let is_text = doc.dom.node(c).el == .Text
+        let next = doc.dom.node(c).next
+        if (!is_text && ck.display == .None) || doc.is_blank(c) || doc.dom.node(c).el == .Break { c = next; continue }
+        if doc.is_out(c) {
+            if commit { l.later.push((c, x0, y0)) }
+            c = next
+            continue
+        }
+        let span = if is_text { 1u64 } else { std.num.min(ck.span.to_u64(), cols) }
+        if col + span > cols { col = 0; row += 1 }
+        cells.push((c, col, span, row))
+        col += span
+        c = next
+    }
+    if cells.len() == 0 { return (0.0, 0.0) }
+    let widths: Vec<f32> = Vec.filled(cols, 0.0f32)
+    let least: Vec<f32> = Vec.filled(cols, 0.0f32)
+    for cell in cells {
+        if cell.2 != 1 { continue }
+        match tracks[cell.1] {
+            .Fixed(_) => {}
+            _ => {
+                let (low, high) = l.atom_wants(doc, cell.0)
+                least[cell.1] = std.num.max(least[cell.1], low)
+                widths[cell.1] = std.num.max(widths[cell.1], high)
+            }
+        }
+    }
+    let free = w - k.gap_x * (cols - 1).to_f32()
+    let shares: f32 = 0.0
+    let wanted: f32 = 0.0
+    let lowest: f32 = 0.0
+    for i in 0..cols {
+        match tracks[i] {
+            .Fixed(len) => { widths[i] = len.or_zero(w); free -= widths[i] }
+            .Share(s) => shares += s,
+            .Auto => { wanted += widths[i]; lowest += least[i] }
+        }
+    }
+    // `auto` columns take what they want, or shrink if there's no room for that.
+    let room = std.num.max(free, lowest)
+    for i in 0..cols {
+        if tracks[i] == .Auto {
+            if wanted > room && wanted > lowest { widths[i] = least[i] + (widths[i] - least[i]) * (room - lowest) / (wanted - lowest) } else if shares == 0.0 { widths[i] += (room - wanted) / tracks.len().to_f32() }
+            free -= widths[i]
+        }
+    }
+    // A share is never narrower than its contents: those leave, and the rest share again.
+    let settled: Vec<bool> = Vec.filled(cols, false)
+    for _round in 0..cols {
+        let hit = false
+        for i in 0..cols {
+            if tracks[i] is .Share(s) && !settled[i] && shares > 0.0 && least[i] > std.num.max(free, 0.0f32) * s / shares + 0.01 {
+                settled[i] = true
+                widths[i] = least[i]
+                free -= least[i]
+                shares -= s
+                hit = true
+            }
+        }
+        if !hit { break }
+    }
+    for i in 0..cols { if tracks[i] is .Share(s) && !settled[i] { widths[i] = if shares > 0.0 { std.num.max(free, 0.0f32) * s / shares } else { 0.0 } } }
+    let xs: Vec<f32> = [0.0]
+    for i in 0..cols { xs.push(xs[i] + widths[i] + k.gap_x) }
+    let rows = row + 1
+    let heights: Vec<f32> = Vec.filled(rows, 0.0f32)
+    let base: f32 = 0.0
+    for cell in cells {
+        let ck = doc.item_look(cell.0)
+        let cw = l.child_width(doc, cell.0, ck, xs[cell.1 + cell.2] - xs[cell.1] - k.gap_x, true)
+        let ch = l.height(doc, cell.0, cw, .None) + ck.margin[0].or_zero(w) + ck.margin[2].or_zero(w)
+        heights[cell.3] = std.num.max(heights[cell.3], ch)
+        if base == 0.0 { base = l.natural(doc, cell.0, cw).1 }
+    }
+    let total: f32 = k.gap_y * (rows - 1).to_f32()
+    for one in heights { total += one }
+    if commit {
+        if h is .Some(all) && all > total && sure { for i in 0..rows { heights[i] += (all - total) / rows.to_f32() } }
+        let ys: Vec<f32> = [0.0]
+        for i in 0..rows { ys.push(ys[i] + heights[i] + k.gap_y) }
+        for cell in cells {
+            let is_text = doc.dom.node(cell.0).el == .Text
+            let ck = doc.item_look(cell.0)
+            let area = xs[cell.1 + cell.2] - xs[cell.1] - k.gap_x
+            let a = align_of(k, ck)
+            let mt = ck.margin[0].or_zero(area)
+            let mb = ck.margin[2].or_zero(area)
+            let ml = ck.margin[3].or_zero(area)
+            let cw = l.item_width(doc, cell.0, ck, area, k.justify != .Center)
+            let tall = heights[cell.3] - mt - mb
+            let ch = if a == .Stretch && ck.height.unit == .Auto && !is_text { limit(tall, ck.min_h, ck.max_h, .Some(tall)) } else { l.height(doc, cell.0, cw, .Some(tall)) }
+            let dx = if k.justify == .Center || (ck.margin[1].unit == .Auto && ck.margin[3].unit == .Auto) { (area - cw) / 2.0 } else { ml }
+            let dy = mt + match a { .Center => (tall - ch) / 2.0, .End => tall - ch, _ => 0.0 }
+            l.place(doc, cell.0, x0 + xs[cell.1] + dx, y0 + ys[cell.3] + dy, cw, ch, true)
+        }
+    }
+    (total, base)
+}
+
+// Tables
+
+/// The rows of a table: (row, group that contains it or `NONE`).
+fn Doc.rows(d: Doc, n: u32) -> Vec<(u32, u32)> {
+    let out: Vec<(u32, u32)> = []
+    let c = d.dom.node(n).first
+    while c != NONE {
+        match d.look(c).display {
+            .Row => out.push((c, NONE)),
+            .RowGroup => {
+                let r = d.dom.node(c).first
+                while r != NONE {
+                    if d.look(r).display == .Row { out.push((r, c)) }
+                    r = d.dom.node(r).next
+                }
+            }
+            _ => {}
+        }
+        c = d.dom.node(c).next
+    }
+    out
+}
+
+/// The cells of a row: (cell, first column, columns).
+fn Doc.cells(d: Doc, row: u32) -> Vec<(u32, u64, u64)> {
+    let out: Vec<(u32, u64, u64)> = []
+    let col: u64 = 0
+    let c = d.dom.node(row).first
+    while c != NONE {
+        if d.look(c).display == .Cell && d.dom.node(c).el != .Text {
+            let span = std.f64.clamp(d.dom.number(c, "colspan", 1.0), 1.0, 100.0).to_u64()
+            out.push((c, col, span))
+            col += span
+        }
+        c = d.dom.node(c).next
+    }
+    out
+}
+
+/// A column: its least and most width, whether a cell sets its width, and which part of the table it asks for.
+@derive(Copy)
+struct Column { low: f32 = 0.0, high: f32 = 0.0, set: bool = false, part: f32 = 0.0 }
+
+/// The columns of a table.
+fn Layout.columns(mut l: Layout, doc: Doc, n: u32) -> Vec<Column> {
+    let out: Vec<Column> = []
+    for r in doc.rows(n) {
+        for cell in doc.cells(r.0) {
+            while out.len() < cell.1 + cell.2 { out.push(Column {}) }
+            if cell.2 != 1 { continue }
+            let k = doc.look(cell.0)
+            let (low, high) = l.wants(doc, cell.0)
+            let one = out[cell.1]
+            if k.width.unit == .Px {
+                // A column is never narrower than its longest word.
+                let e = edges(k, 0.0)
+                low = std.num.max(low, l.contents_want(doc, cell.0, k).0 + e[1] + e[3])
+                high = std.num.max(high, low)
+                one.set = true
+            }
+            if k.width.unit == .Pct { one.set = true; one.part = std.num.max(one.part, k.width.v / 100.0) }
+            one.low = std.num.max(one.low, low)
+            one.high = std.num.max(one.high, high)
+            out[cell.1] = one
+        }
+    }
+    out
+}
+
+fn Layout.table_wants(mut l: Layout, doc: Doc, n: u32) -> (f32, f32) {
+    let low: f32 = 0.0
+    let high: f32 = 0.0
+    for c in l.columns(doc, n) { low += c.low; high += c.high }
+    (low, high)
+}
+
+fn Layout.table(mut l: Layout, doc: Doc, n: u32, x0: f32, y0: f32, w: f32, commit: bool) -> (f32, f32) {
+    let cols = l.columns(doc, n)
+    let low: f32 = 0.0
+    let high: f32 = 0.0
+    let open: f32 = 0.0
+    for i in 0..cols.len() {
+        let c = cols[i]
+        if c.part > 0.0 { c.high = std.num.max(c.low, w * c.part); cols[i] = c }
+        low += c.low
+        high += c.high
+        if !c.set { open += c.high }
+    }
+    // Between the least and the most, every column gives in alike. Extra room goes by width, to
+    // the columns that don't set theirs.
+    let xs: Vec<f32> = [0.0]
+    for i in 0..cols.len() {
+        let c = cols[i]
+        let size = if w >= high {
+            if open > 0.0 { if c.set { c.high } else { c.high + c.high * (w - high) / open } } else if high > 0.0 { c.high * w / high } else { 0.0 }
+        } else if w <= low || high <= low { c.low } else { c.low + (c.high - c.low) * (w - low) / (high - low) }
+        xs.push(xs[i] + size)
+    }
+    let y: f32 = 0.0
+    let base: f32 = 0.0
+    let group = NONE
+    let group_y: f32 = 0.0
+    for r in doc.rows(n) {
+        let cells = doc.cells(r.0)
+        let h: f32 = doc.look(r.0).height.of(0.0) ?? 0.0
+        for cell in cells {
+            let cw = xs[cell.1 + cell.2] - xs[cell.1]
+            h = std.num.max(h, l.height(doc, cell.0, cw, .None))
+            if base == 0.0 { base = l.natural(doc, cell.0, cw).1 }
+        }
+        if commit {
+            if r.1 != group {
+                group = r.1
+                group_y = y
+                if group != NONE { l.boxes[group.to_u64()] = Box { x: x0, y: y0 + y, w: xs[cols.len()], ..l.boxes[group.to_u64()] } }
+            }
+            let i = r.0.to_u64()
+            l.boxes[i] = Box { x: if group == NONE { x0 } else { 0.0 }, y: if group == NONE { y0 + y } else { y - group_y }, w: xs[cols.len()], h, ..l.boxes[i] }
+            if group != NONE { l.boxes[group.to_u64()].h = y + h - group_y }
+            for cell in cells { l.place(doc, cell.0, xs[cell.1], 0.0, xs[cell.1 + cell.2] - xs[cell.1], h, false) }
+        }
+        y += h
+    }
+    (y, base)
+}
+
+// Absolute and fixed boxes
+
+fn Layout.place_out(mut l: Layout, doc: Doc, n: u32, x: f32, y: f32) {
+    let k = doc.look(n)
+    let parent = doc.dom.node(n).parent
+    let (px, py) = l.origin(doc, parent)
+    // The closest positioned ancestor, inside its border, or the window.
+    let (cx, cy, cw, ch): (f32, f32, f32, f32) = (0.0, 0.0, l.w, l.h)
+    if k.position == .Absolute {
+        let up = parent
+        while up != NONE && doc.look(up).position == .Static { up = doc.dom.node(up).parent }
+        if up != NONE {
+            let b = l.boxes[up.to_u64()]
+            let border = doc.look(up).border
+            let (ox, oy) = l.origin(doc, up)
+            cx = ox + border[3]
+            cy = oy + border[0]
+            cw = b.w - border[1] - border[3]
+            ch = b.h - border[0] - border[2]
+        }
+    }
+    let left = k.inset[3].of(cw)
+    let right = k.inset[1].of(cw)
+    let top = k.inset[0].of(ch)
+    let bottom = k.inset[2].of(ch)
+    let ml = k.margin[3].or_zero(cw)
+    let mr = k.margin[1].or_zero(cw)
+    let mt = k.margin[0].or_zero(cw)
+    let mb = k.margin[2].or_zero(cw)
+    let room = cw - (left ?? 0.0) - (right ?? 0.0) - ml - mr
+    let w = limit(k.width.of(cw) ?? if left.is_some() && right.is_some() && !doc.shrinks(n) { room } else { l.fit(doc, n, room) }, k.min_w, k.max_w, .Some(cw))
+    let tall = ch - (top ?? 0.0) - (bottom ?? 0.0) - mt - mb
+    let h = if k.height.unit == .Auto && top.is_some() && bottom.is_some() && !doc.shrinks(n) { limit(tall, k.min_h, k.max_h, .Some(ch)) } else { l.height(doc, n, w, .Some(ch)) }
+    let at_x = if left is .Some(v) { cx + v + ml + if k.margin[3].unit == .Auto && right.is_some() { std.num.max((room - w) / (if k.margin[1].unit == .Auto { 2.0 } else { 1.0 }), 0.0f32) } else { 0.0 } } else if right is .Some(v) { cx + cw - v - mr - w } else { px + x + ml }
+    let at_y = if top is .Some(v) { cy + v + mt + if k.margin[0].unit == .Auto && bottom.is_some() { std.num.max((tall - h) / (if k.margin[2].unit == .Auto { 2.0 } else { 1.0 }), 0.0f32) } else { 0.0 } } else if bottom is .Some(v) { cy + ch - v - mb - h } else { py + y + mt }
+    l.place(doc, n, at_x - px, at_y - py, w, h, true)
+}

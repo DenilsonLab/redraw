@@ -108,13 +108,13 @@ Browsers don't know Blood, and don't need to. `build.sh` compiles the Blood code
 ## Limits
 
 - No rotation or scaling of images, and a single font.
-- One thread. The Blood library can [split a frame between several](https://github.com/DenilsonLab/redraw#threads).
+- One thread. The Blood library can [split a frame between several](https://github.com/DenilsonLab/redraw/tree/main/redraw#threads).
 - The canvas is always opaque. Browsers need WebAssembly SIMD.
 
 ## Examples and tests
 
 `examples/` has two games. `cave.js` shows sheets, tile maps and see-through water; `fireflies.js`, darkness, light and ghosts. Their sprites are drawn as text in `make-sheet.js`.
 
-From this folder, `npm test` checks the library, that both levels of Crystal Cave can be finished with every crystal, and that Fireflies can be won. The WebAssembly comes from `bridge/`: rebuild it with `sh build.sh` in the main folder.
+From this folder, `npm test` checks the library, that both levels of Crystal Cave can be finished with every crystal, and that Fireflies can be won. The WebAssembly comes from `js/bridge/`: rebuild it with `sh build.sh` in the main folder.
 
 [MIT](https://github.com/DenilsonLab/redraw/blob/main/LICENSE)

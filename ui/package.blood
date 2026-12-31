@@ -1,0 +1,12 @@
+/// Desktop windows described with HTML and CSS, drawn with `redraw`. No other dependencies.
+Package {
+    name: "redraw_ui"
+    version: "0.5.0"
+    deps: [Dep { name: "redraw", caps: [] }]
+    caps: [.Fs, .Net, .Env, .Clock, .Stdio]
+    // Only Windows is called this way. Linux needs no foreign function.
+    ffi: Ffi {
+        symbols: ["AdjustWindowRectExForDpi", "AttachConsole", "CloseClipboard", "CreateWindowExW", "DestroyWindow", "DispatchMessageW", "EmptyClipboard", "GetClientRect", "GetClipboardData", "GetCursorPos", "GetDC", "GetDoubleClickTime", "GetDpiForSystem", "GetDpiForWindow", "GetKeyState", "GetModuleHandleW", "GetOpenFileNameW", "GetProcAddress", "GetSaveFileNameW", "GetStdHandle", "GetWindowRect", "GlobalAlloc", "GlobalFree", "GlobalLock", "GlobalSize", "GlobalUnlock", "IsIconic", "IsWindow", "LoadCursorW", "LoadIconW", "LoadLibraryW", "MapVirtualKeyW", "MessageBoxW", "MsgWaitForMultipleObjectsEx", "OpenClipboard", "PeekMessageW", "RegisterClassExW", "ReleaseCapture", "ReleaseDC", "RtlMoveMemory", "ScreenToClient", "SetCapture", "SetClipboardData", "SetCursor", "SetDIBitsToDevice", "SetProcessDpiAwarenessContext", "SetWindowPos", "SetWindowTextW", "ShowWindow", "SystemParametersInfoW", "TrackMouseEvent", "TranslateMessage", "lstrcpynW"]
+        windows: Link { libs: ["user32", "gdi32", "comdlg32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
+}

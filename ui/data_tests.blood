@@ -1,0 +1,23 @@
+namespace redraw_ui
+
+priv fn show(d: Data, path: str) -> str {
+    match d.look(path, []) { .Node(v) => d.text(v), .Count(n) => "$n", .Missing => "missing" }
+}
+
+test "paths reach nested values and lengths" {
+    let d = Data.parse(r#"{"name":"A \"b\"","n":2.0,"who":{"age":7},"list":[1,2,3],"ok":true}"#)
+    assert show(d, "name") == "A \"b\""
+    assert show(d, "n") == "2" && show(d, "who.age") == "7" && show(d, "ok") == "true"
+    assert show(d, "list.length") == "3" && show(d, "nope") == "missing" && show(d, "who.x.y") == "missing"
+}
+
+test "a value can be replaced without touching the rest" {
+    let d = Data.parse(r#"{"a":"x","n":1,"b":false}"#)
+    let .Node(a) = d.look("a", []) else { assert false; return }
+    let .Node(n) = d.look("n", []) else { assert false; return }
+    let .Node(b) = d.look("b", []) else { assert false; return }
+    assert (d.replace(a, "{\"ñ\"}") ?? "") == r#"{"a":"{\"ñ\"}","n":1,"b":false}"#
+    assert (d.replace(n, "07.") ?? "") == r#"{"a":"x","n":7,"b":false}"#
+    assert d.replace(n, "").is_none() && d.replace(n, "inf").is_none() && d.replace(n, "-").is_none()
+    assert (d.replace(b, "true") ?? "") == r#"{"a":"x","n":1,"b":true}"#
+}

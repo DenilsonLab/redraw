@@ -1,6 +1,6 @@
-// Times redraw against the per-pixel version. Usage: node bench/run.mjs (after build.sh)
+// Times redraw against the per-pixel version. Usage: node bench/drawing/run.mjs (after build.sh)
 import { readFileSync } from "node:fs";
-const bytes = readFileSync(new URL("../web/bench.wasm", import.meta.url));
+const bytes = readFileSync(new URL("../../web/bench.wasm", import.meta.url));
 const { instance } = await WebAssembly.instantiate(bytes, {});
 const e = instance.exports;
 e.__wasm_call_ctors?.();
