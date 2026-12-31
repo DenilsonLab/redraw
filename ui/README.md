@@ -6,7 +6,7 @@ Desktop windows for [Blood](https://blood-lang.org), described with HTML and CSS
 
 ![A stock manager with a side bar, figures, a search box and a table](../docs/ui-inventory.png)
 
-It works on Linux, on X11 and on Wayland desktops through XWayland, and on Windows 10 (1703) or later. The same program runs on both without changes. The Windows version has been tested with Wine, not yet on a real Windows.
+It works on Linux, on X11 and on Wayland desktops through XWayland, and on Windows 10 (1703) or later. The same program runs on both without changes. The Windows version has been tested in detail with Wine, and its demos also open and work on a real Windows.
 
 ## A window with a button
 

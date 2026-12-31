@@ -6,7 +6,7 @@ Ventanas de escritorio para [Blood](https://blood-lang.org), descritas con HTML 
 
 ![Un programa de inventario con menú lateral, cifras, buscador y tabla](../docs/ui-inventory.png)
 
-Funciona en Linux, con X11 y también en escritorios Wayland gracias a XWayland, y en Windows 10 (1703) o posterior. El mismo programa sirve para los dos sin cambios. La versión de Windows está probada con Wine, todavía no en un Windows real.
+Funciona en Linux, con X11 y también en escritorios Wayland gracias a XWayland, y en Windows 10 (1703) o posterior. El mismo programa sirve para los dos sin cambios. La versión de Windows está probada a fondo con Wine, y sus demos también se abren y funcionan en un Windows real.
 
 ## Una ventana con un botón
 
