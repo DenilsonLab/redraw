@@ -1,0 +1,374 @@
+/// Reads CSS into rules and finds the ones that match an element.
+namespace redraw_ui
+
+@derive(Copy, Eq, Show)
+enum Pseudo { Hover, Active, Focus, Disabled, Checked, Root, First, Last, Nth { step: i64, start: i64 } }
+
+/// What one element must be, such as `button.big:hover`. `child` ties it to the compound on its
+/// left with `>`, instead of any ancestor.
+struct Compound {
+    tag: str = ""
+    id: str = ""
+    classes: Vec<str> = []
+    attrs: Vec<(str, str)> = []
+    pseudos: Vec<Pseudo> = []
+    child: bool = false
+}
+
+struct Decl { name: str, value: str, important: bool }
+
+/// A selector and its declarations, `decls[from..to]`. `path[0]` is the element itself and the
+/// rest are its ancestors. It applies to windows from `min_w` to `max_w` CSS pixels wide.
+struct Rule { path: Vec<Compound>, weight: u32, from: u64, to: u64, min_w: f32, max_w: f32 }
+
+/// Rules are looked up by their most specific name, so an element only tests those that may match.
+struct Sheet {
+    rules: Vec<Rule>
+    decls: Vec<Decl>
+    by_id: Map<str, Vec<u32>>
+    by_class: Map<str, Vec<u32>>
+    by_tag: Map<str, Vec<u32>>
+    by_any: Vec<u32>
+}
+
+fn Sheet.new() -> Sheet {
+    Sheet { rules: [], decls: [], by_id: Map.new(), by_class: Map.new(), by_tag: Map.new(), by_any: [] }
+}
+
+/// A mistake at a position of the CSS text.
+struct Slip { at: u64, message: str }
+
+struct CssReader { src: str, at: u64, slips: Vec<Slip> }
+
+fn CssReader.slip(mut r: CssReader, at: u64, move message: str) { r.slips.push(Slip { at, message }) }
+
+/// Adds the rules of `css`, which win over the ones already there. Returns the mistakes.
+fn Sheet.add(mut s: Sheet, css: str) -> Vec<Slip> {
+    let r = CssReader { src: without_comments(css), at: 0, slips: [] }
+    s.rules_until_end(mut r, 0.0, 1000000.0, false)
+    let CssReader { slips, .. } = move r
+    move slips
+}
+
+/// Comments become spaces, so positions don't change.
+priv fn without_comments(css: str) -> str {
+    if !css.contains("/*") { return css.clone() }
+    let out = std.bytes.Bytes.new()
+    let inside = false
+    let i: u64 = 0
+    while i < css.len() {
+        let c = css.byte(i)
+        let next: u8 = if i + 1 < css.len() { css.byte(i + 1) } else { 0 }
+        if (inside && c == '*' && next == '/') || (!inside && c == '/' && next == '*') {
+            inside = !inside
+            out.push_str("  ")
+            i += 2
+        } else {
+            out.push_byte(if inside && c != '\n' { ' ' } else { c })
+            i += 1
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// The position of `c` from `r.at`, or the end.
+fn CssReader.until(r: CssReader, c: str) -> u64 { r.src.find_from(c, r.at) ?? r.src.len() }
+
+fn Sheet.rules_until_end(mut s: Sheet, mut r: CssReader, min_w: f32, max_w: f32, nested: bool) {
+    while true {
+        skip_space(r.src, mut r.at)
+        if r.at >= r.src.len() {
+            if nested { r.slip(r.at, "@media needs a closing }.") }
+            return
+        }
+        if r.src.byte(r.at) == '}' {
+            if !nested { r.slip(r.at, "This } closes nothing.") }
+            r.at += 1
+            if nested { return }
+            continue
+        }
+        let start = r.at
+        let open = r.until("{")
+        if open == r.src.len() {
+            r.slip(start, "Expected a rule, such as p { color: red }.")
+            r.at = r.src.len()
+            continue
+        }
+        let head = r.src[start..open].trim()
+        r.at = open + 1
+        if head.starts_with("@") {
+            if let_media(head) is .Some(limits) {
+                s.rules_until_end(mut r, std.num.max(min_w, limits.0), std.num.min(max_w, limits.1), true)
+                continue
+            }
+            r.slip(start, "\"$head\" is not supported. Only @media (min-width: 0px) and (max-width: 0px) are.")
+            skip_block(mut r)
+            continue
+        }
+        let from = s.decls.len()
+        s.declarations(mut r)
+        let to = s.decls.len()
+        for one in head.split(",") {
+            match read_selector(one.trim()) {
+                .Some(path) => s.push_rule(Rule { weight: weigh(path), path, from, to, min_w, max_w }),
+                .None => r.slip(start, "The selector \"${one.trim()}\" is not supported."),
+            }
+        }
+    }
+}
+
+priv fn skip_block(mut r: CssReader) {
+    let depth: u64 = 1
+    while r.at < r.src.len() && depth > 0 {
+        match r.src.byte(r.at) { '{' => depth += 1, '}' => depth -= 1, _ => {} }
+        r.at += 1
+    }
+}
+
+priv fn let_media(head: str) -> Option<(f32, f32)> {
+    if !head.starts_with("@media") { return .None }
+    let low: f32 = 0.0
+    let high: f32 = 1000000.0
+    for part in head[6..head.len()].clone().split(" and ") {
+        let p = part.trim()
+        if !p.starts_with("(") || !p.ends_with("px)") { return .None }
+        let halves = p[1..p.len() - 3].clone().split(":")
+        if halves.len() != 2 { return .None }
+        let n = (std.num.parse_f64(halves[1].trim()) ?? -1.0).to_f32()
+        if n < 0.0 { return .None }
+        match halves[0].trim() { "min-width" => low = n, "max-width" => high = n, _ => return .None }
+    }
+    .Some((low, high))
+}
+
+/// Reads `name: value; ...` up to the closing brace.
+fn Sheet.declarations(mut s: Sheet, mut r: CssReader) {
+    while true {
+        skip_space(r.src, mut r.at)
+        if r.at >= r.src.len() { r.slip(r.at, "A rule needs a closing }."); return }
+        if r.src.byte(r.at) == '}' { r.at += 1; return }
+        if r.src.byte(r.at) == ';' { r.at += 1; continue }
+        let start = r.at
+        let end = std.num.min(r.until(";"), r.until("}"))
+        let text = r.src[start..end].clone()
+        r.at = end
+        match read_decl(text) {
+            .Ok(d) => s.decls.push(move d),
+            .Err(e) => r.slip(start, move e),
+        }
+    }
+}
+
+/// Reads one `name: value`, and checks it unless it depends on a variable.
+priv fn read_decl(text: str) -> Result<Decl, str> {
+    let colon = text.find(":") ?? text.len()
+    if colon == text.len() { return .Err("Expected name: value, found \"${text.trim()}\".") }
+    let name = text[0..colon].trim()
+    let value = text[colon + 1..text.len()].trim()
+    if value.contains("{") { return .Err("\"$name\" needs a semicolon or a closing } after its value.") }
+    let important = value.ends_with("!important")
+    if important { value = value[0..value.len() - 10].trim() }
+    if !name.starts_with("--") {
+        name = std.text.ascii_lower_str(name)
+        let wrong = check_decl(name, value)
+        if wrong.len() > 0 { return .Err(move wrong) }
+    }
+    .Ok(Decl { name: move name, value: move value, important })
+}
+
+fn Sheet.push_rule(mut s: Sheet, move rule: Rule) {
+    let me = s.rules.len().to_u32()
+    let last = rule.path[0].clone()
+    if last.id.len() > 0 {
+        add_to(mut s.by_id, last.id, me)
+    } else if last.classes.len() > 0 {
+        add_to(mut s.by_class, last.classes[0], me)
+    } else if last.tag.len() > 0 {
+        add_to(mut s.by_tag, last.tag, me)
+    } else {
+        s.by_any.push(me)
+    }
+    s.rules.push(move rule)
+}
+
+priv fn add_to(mut m: Map<str, Vec<u32>>, name: str, rule: u32) {
+    let list = m.get(name) ?? []
+    list.push(rule)
+    m.insert(name.clone(), move list)
+}
+
+priv fn weigh(path: Vec<Compound>) -> u32 {
+    let w: u32 = 0
+    for c in path {
+        if c.id.len() > 0 { w += 10000 }
+        w += (c.classes.len() + c.attrs.len() + c.pseudos.len()).to_u32() * 100
+        if c.tag.len() > 0 { w += 1 }
+    }
+    w
+}
+
+priv fn read_selector(text: str) -> Option<Vec<Compound>> {
+    let out: Vec<Compound> = []
+    let i: u64 = 0
+    let child = false
+    if text.len() == 0 { return .None }
+    while i < text.len() {
+        let c = text.byte(i)
+        if c <= ' ' { i += 1; continue }
+        if c == '>' {
+            if child || out.len() == 0 { return .None }
+            child = true
+            i += 1
+            continue
+        }
+        let one = Compound { child }
+        child = false
+        let from = i
+        while i < text.len() && text.byte(i) > ' ' && text.byte(i) != '>' {
+            let mark = text.byte(i)
+            if mark == '*' { i += 1; continue }
+            if mark == '[' {
+                let end = text.find_from("]", i) ?? text.len()
+                if end == text.len() { return .None }
+                let halves = text[i + 1..end].clone().split("=")
+                let value = if halves.len() > 1 { halves[1].replace("\"", "").replace("'", "") } else { "" }
+                one.attrs.push((halves[0].trim(), move value))
+                i = end + 1
+                continue
+            }
+            if mark == '.' || mark == '#' || mark == ':' { i += 1 }
+            let start = i
+            while i < text.len() && is_name(text.byte(i)) && text.byte(i) != ':' { i += 1 }
+            if i == start { return .None }
+            let name = text[start..i].clone()
+            match mark {
+                '.' => one.classes.push(move name),
+                '#' => one.id = move name,
+                ':' => {
+                    let args = ""
+                    if i < text.len() && text.byte(i) == '(' {
+                        let end = text.find_from(")", i) ?? text.len()
+                        if end == text.len() { return .None }
+                        args = text[i + 1..end].trim()
+                        i = end + 1
+                    }
+                    let .Some(p) = read_pseudo(name, args) else { return .None }
+                    one.pseudos.push(p)
+                }
+                _ => {
+                    if start != from { return .None }
+                    one.tag = std.text.ascii_lower_str(name)
+                }
+            }
+        }
+        out.push(move one)
+    }
+    if child { return .None }
+    // `child` was read with the compound on the right of `>`, which is where matching needs it.
+    out.reverse()
+    .Some(move out)
+}
+
+priv fn read_pseudo(name: str, args: str) -> Option<Pseudo> {
+    match name {
+        "hover" => .Some(.Hover),
+        "active" => .Some(.Active),
+        "focus" | "focus-visible" => .Some(.Focus),
+        "disabled" => .Some(.Disabled),
+        "checked" => .Some(.Checked),
+        "root" => .Some(.Root),
+        "first-child" => .Some(.First),
+        "last-child" => .Some(.Last),
+        "nth-child" => {
+            if args == "odd" { return .Some(Pseudo.Nth { step: 2, start: 1 }) }
+            if args == "even" { return .Some(Pseudo.Nth { step: 2, start: 0 }) }
+            let n = args.find("n") ?? args.len()
+            if n == args.len() { return .Some(Pseudo.Nth { step: 0, start: std.num.parse_i64(args) ?? return .None }) }
+            let step: i64 = if n == 0 { 1 } else { std.num.parse_i64(args[0..n].trim()) ?? return .None }
+            let rest = args[n + 1..args.len()].clone().replace("+", "").trim()
+            let start: i64 = if rest.len() == 0 { 0 } else { std.num.parse_i64(rest) ?? return .None }
+            .Some(Pseudo.Nth { step, start })
+        }
+        _ => .None,
+    }
+}
+
+/// Fills `out` with the rules that match a node, the ones that win last.
+fn Sheet.matching(s: Sheet, d: Dom, n: u32, width: f32, mut out: Vec<u32>) {
+    out.clear()
+    let node = d.node(n)
+    if node.id.len() > 0 { s.try_all(s.by_id.get_view(node.id), d, n, width, mut out) }
+    for c in node.classes { s.try_all(s.by_class.get_view(c), d, n, width, mut out) }
+    s.try_all(s.by_tag.get_view(node.tag), d, n, width, mut out)
+    for r in s.by_any { s.try_one(r, d, n, width, mut out) }
+}
+
+fn Sheet.try_all(s: Sheet, list: Option<view Vec<u32>>, d: Dom, n: u32, width: f32, mut out: Vec<u32>) {
+    if list is .Some(rules) {
+        for r in rules { s.try_one(r, d, n, width, mut out) }
+    }
+}
+
+fn Sheet.try_one(s: Sheet, r: u32, d: Dom, n: u32, width: f32, mut out: Vec<u32>) {
+    let rule = s.rules[r.to_u64()]
+    if width < rule.min_w || width > rule.max_w { return }
+    if !path_matches(rule.path, 0, d, n) { return }
+    // Insertion sort: an element rarely matches more than ten rules.
+    let i = out.len()
+    out.push(r)
+    while i > 0 && s.goes_after(out[i - 1], r) {
+        out[i] = out[i - 1]
+        i -= 1
+    }
+    out[i] = r
+}
+
+fn Sheet.goes_after(s: Sheet, a: u32, b: u32) -> bool {
+    let wa = s.rules[a.to_u64()].weight
+    let wb = s.rules[b.to_u64()].weight
+    wa > wb || (wa == wb && a > b)
+}
+
+priv fn path_matches(path: Vec<Compound>, i: u64, d: Dom, n: u32) -> bool {
+    if !compound_matches(path[i], d, n) { return false }
+    if i + 1 == path.len() { return true }
+    let up = d.node(n).parent
+    while up != NONE {
+        if path_matches(path, i + 1, d, up) { return true }
+        if path[i].child { return false }
+        up = d.node(up).parent
+    }
+    false
+}
+
+priv fn compound_matches(c: Compound, d: Dom, n: u32) -> bool {
+    let node = d.node(n)
+    if c.tag.len() > 0 && c.tag != node.tag { return false }
+    if c.id.len() > 0 && c.id != node.id { return false }
+    for name in c.classes {
+        if !node.classes.contains(name) { return false }
+    }
+    for a in c.attrs {
+        let value = d.attr(n, a.0)
+        if value is .None { return false }
+        if a.1.len() > 0 && (value ?? "") != a.1 { return false }
+    }
+    for p in c.pseudos {
+        let ok = match p {
+            .Hover => node.hover,
+            .Active => node.active,
+            .Focus => node.focus,
+            .Disabled => node.disabled,
+            .Checked => node.checked,
+            .Root => n == 0,
+            .First => node.index == 0,
+            .Last => node.next == NONE,
+            .Nth { step, start } => {
+                let k = node.index.to_i64() + 1 - start
+                if step == 0 { k == 0 } else { k % step == 0 && k / step >= 0 }
+            }
+        }
+        if !ok { return false }
+    }
+    true
+}

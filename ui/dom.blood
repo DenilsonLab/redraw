@@ -1,0 +1,308 @@
+/// The page with the state filled in: a template and a `Data` make a `Dom`.
+namespace redraw_ui
+
+/// The elements that do something special. The rest differ only in their style.
+@derive(Copy, Eq, Show)
+enum El { Other, Text, Break, Button, Field, Area, Check, Radio, Range, Select, Choice, Image, Label, Form, Progress, Item, Table, Row, Cell, Dialog }
+
+/// `key` stays the same between updates, so focus, scroll and edits survive them.
+struct Node {
+    el: El
+    tag: str
+    key: u64
+    parent: u32
+    first: u32 = 0xffffffff
+    last: u32 = 0xffffffff
+    next: u32 = 0xffffffff
+    /// Position among the elements of the parent. Texts don't count.
+    index: u32 = 0
+    text: str = ""
+    id: str = ""
+    classes: Vec<str> = []
+    attrs: Vec<(str, str)> = []
+    css: str = ""
+    value: str = ""
+    /// The value of the state that `bind` names, as a position in `Data`.
+    bind: u32 = 0xffffffff
+    checked: bool = false
+    disabled: bool = false
+    hidden: bool = false
+    hover: bool = false
+    active: bool = false
+    focus: bool = false
+    style: u32 = 0
+    line: u64 = 0
+    col: u64 = 0
+}
+
+struct Dom { nodes: Vec<Node>, problems: Vec<Problem> }
+
+fn Dom.node(d: Dom, n: u32) -> view Node { d.nodes[n.to_u64()] }
+
+fn Dom.attr(d: Dom, n: u32, name: str) -> Option<str> {
+    for a in d.nodes[n.to_u64()].attrs {
+        if a.0 == name { return .Some(a.1.clone()) }
+    }
+    .None
+}
+
+fn Dom.number(d: Dom, n: u32, name: str, otherwise: f64) -> f64 {
+    std.num.parse_f64((d.attr(n, name) ?? "").trim()) ?? otherwise
+}
+
+/// The node with this key, or `NONE`.
+fn Dom.by_key(d: Dom, key: u64) -> u32 {
+    if key == 0 { return NONE }
+    for i in 0..d.nodes.len() {
+        if d.nodes[i].key == key { return i.to_u32() }
+    }
+    NONE
+}
+
+/// The closest ancestor of this kind, starting with the node itself.
+fn Dom.closest(d: Dom, n: u32, el: El) -> u32 {
+    let at = n
+    while at != NONE && d.node(at).el != el { at = d.node(at).parent }
+    at
+}
+
+@overflow(wrap)
+priv fn mix(a: u64, b: u64) -> u64 {
+    let h = (a ^ b) * 0x9e3779b97f4a7c15
+    h ^ (h >> 29)
+}
+
+priv fn hash_text(s: str) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for i in 0..s.len() { h = mix(h, s.byte(i).to_u64() + 1) }
+    h
+}
+
+struct Builder { out: Dom, locals: Vec<Local> }
+
+fn Dom.build(t: Template, data: Data) -> Dom {
+    let b = Builder { out: Dom { nodes: Vec.with_capacity(t.tags.len()), problems: [] }, locals: [] }
+    b.add(t, data, 0, NONE, 1)
+    let Builder { out, .. } = move b
+    out.join_values()
+    move out
+}
+
+fn Builder.missing(mut b: Builder, t: Tag, path: str, data: Data) {
+    let names = " "
+    let kid = data.at(0).first
+    while kid != NONE {
+        let v = data.at(kid)
+        names.push(data.json[v.key_from..v.key_to])
+        names.push(" ")
+        kid = v.next
+    }
+    for l in b.locals { names.push("${l.name} ") }
+    let first = path.split(".")[0].clone()
+    let message = "The state has no \"$path\".${hint(names, first)}"
+    if b.out.problems.len() < 20 { b.out.problems.push(Problem { line: t.line, col: t.col, message }) }
+}
+
+fn Builder.value(mut b: Builder, t: Tag, data: Data, path: str) -> str {
+    match data.look(path, b.locals) {
+        .Node(v) => data.text(v),
+        .Count(n) => "$n",
+        .Missing => { b.missing(t, path, data); "" }
+    }
+}
+
+fn Builder.fill(mut b: Builder, t: Tag, data: Data, parts: Vec<Part>) -> str {
+    if parts.len() == 1 && !parts[0].is_hole { return parts[0].text.clone() }
+    let out = ""
+    for p in parts {
+        if p.is_hole { out.push(b.value(t, data, p.text)) } else { out.push(p.text) }
+    }
+    out
+}
+
+fn Builder.holds(mut b: Builder, t: Tag, data: Data, c: Cond) -> bool {
+    for term in c.terms {
+        let truthy = match data.look(term.left, b.locals) {
+            .Node(v) => data.truthy(v),
+            .Count(n) => n > 0,
+            .Missing => { b.missing(t, term.left, data); false }
+        }
+        let yes = match term.op {
+            .Truthy => truthy,
+            .Falsy => !truthy,
+            _ => {
+                let left = b.value(t, data, term.left)
+                let right = if term.right_is_path { b.value(t, data, term.right) } else { term.right.clone() }
+                compare(left, term.op, right)
+            }
+        }
+        if yes != c.all { return yes }
+    }
+    c.all
+}
+
+/// Compares as numbers when both sides are numbers, and as text otherwise.
+priv fn compare(a: str, op: Op, b: str) -> bool {
+    let x: Option<f64> = try std.num.parse_f64(a)
+    let y: Option<f64> = try std.num.parse_f64(b)
+    match (x, y) {
+        (.Some(m), .Some(n)) => match op {
+            .Equal => m == n, .Different => m != n, .Less => m < n, .LessEqual => m <= n,
+            .Greater => m > n, _ => m >= n,
+        },
+        _ => match op {
+            .Equal => a == b, .Different => a != b, .Less => a < b, .LessEqual => a <= b,
+            .Greater => a > b, _ => a >= b,
+        },
+    }
+}
+
+fn Builder.add(mut b: Builder, t: Template, data: Data, at: u32, parent: u32, seed: u64) {
+    let tag = t.tags[at.to_u64()]
+    let .Some(each) = tag.each.clone() else {
+        b.add_one(t, data, at, parent, mix(seed, at.to_u64() + 1))
+        return
+    }
+    let .Node(list) = data.look(each.path, b.locals) else { b.missing(tag, each.path, data); return }
+    if data.at(list).kind != .List {
+        b.out.problems.push(Problem { line: tag.line, col: tag.col, message: "\"${each.path}\" is not a list." })
+        return
+    }
+    let item = data.at(list).first
+    let i: u64 = 0
+    let depth = b.locals.len()
+    while item != NONE {
+        b.locals.push(Local { name: each.item.clone(), value: item, index: 0, is_index: false })
+        if each.index.len() > 0 { b.locals.push(Local { name: each.index.clone(), value: NONE, index: i, is_index: true }) }
+        // With `key`, a row keeps its focus and scroll when the list changes order.
+        let own = if tag.key.len() > 0 { hash_text(b.value(tag, data, tag.key)) } else { i + 1 }
+        b.add_one(t, data, at, parent, mix(mix(seed, at.to_u64() + 1), own))
+        b.locals.truncate(depth)
+        item = data.at(item).next
+        i += 1
+    }
+}
+
+fn Builder.add_one(mut b: Builder, t: Template, data: Data, at: u32, parent: u32, key: u64) {
+    let tag = t.tags[at.to_u64()]
+    if tag.shown_if is .Some(c) && !b.holds(tag, data, c) { return }
+    let me = b.out.nodes.len().to_u32()
+    let n = Node { el: element(tag.tag), tag: tag.tag.clone(), key: if key == 0 { 1 } else { key }, parent, line: tag.line, col: tag.col }
+    if tag.tag.len() == 0 { n.text = b.fill(tag, data, tag.text) }
+    let kind = ""
+    for a in tag.attrs {
+        if a.cond is .Some(c) && !b.holds(tag, data, c) { continue }
+        if a.name == "bind" {
+            let path = a.parts[0].text.clone()
+            match data.look(path, b.locals) {
+                .Node(v) => n.bind = v,
+                _ => b.missing(tag, path, data),
+            }
+            continue
+        }
+        let value = b.fill(tag, data, a.parts)
+        let on = value.len() > 0 && value != "false" && value != "0"
+        match a.name {
+            "class" => { for c in value.split(" ") { if c.len() > 0 { n.classes.push(c.clone()) } } }
+            "id" => n.id = move value,
+            "style" => n.css = move value,
+            "value" => { n.value = value.clone(); n.attrs.push(("value", move value)) }
+            "checked" | "selected" => n.checked = on,
+            "disabled" => n.disabled = on,
+            "hidden" => n.hidden = on,
+            "type" => { kind = value.clone(); n.attrs.push(("type", move value)) }
+            _ => n.attrs.push((a.name.clone(), move value)),
+        }
+    }
+    if n.el == .Field {
+        n.el = match kind {
+            "checkbox" => .Check, "radio" => .Radio, "range" => .Range, "button" | "submit" => .Button,
+            "" | "text" | "password" | "number" | "email" | "search" | "tel" | "url" => .Field,
+            _ => {
+                b.out.problems.push(Problem { line: tag.line, col: tag.col, message: "Unknown input type \"$kind\". The types are text, password, number, email, search, tel, url, checkbox, radio, range and button." })
+                .Field
+            }
+        }
+    }
+    if n.bind != NONE { bind_value(mut n, data.text(n.bind)) }
+    if parent != NONE {
+        // A disabled element, such as a fieldset, disables what it contains.
+        if b.out.node(parent).disabled { n.disabled = true }
+        let before = b.out.node(parent).last
+        if before == NONE { b.out.nodes[parent.to_u64()].first = me } else {
+            let up = b.out.node(before)
+            n.index = if up.el == .Text { up.index } else { up.index + 1 }
+            b.out.nodes[before.to_u64()].next = me
+        }
+        b.out.nodes[parent.to_u64()].last = me
+    }
+    let mine = n.key
+    b.out.nodes.push(move n)
+    for k in tag.kids { b.add(t, data, k, me, mine) }
+}
+
+priv fn bind_value(mut n: Node, move value: str) {
+    match n.el {
+        .Check => n.checked = value == "true",
+        .Radio => n.checked = value == n.value,
+        _ => n.value = move value,
+    }
+}
+
+priv fn element(tag: str) -> El {
+    match tag {
+        "" => .Text, "br" => .Break, "button" => .Button, "input" => .Field, "textarea" => .Area,
+        "select" => .Select, "option" => .Choice, "img" => .Image, "label" => .Label, "form" => .Form,
+        "progress" => .Progress, "li" => .Item, "table" => .Table, "tr" => .Row, "td" | "th" => .Cell,
+        "dialog" => .Dialog, _ => .Other,
+    }
+}
+
+/// Values that depend on children: the text of a textarea and the options of a select.
+fn Dom.join_values(mut d: Dom) {
+    for i in 0..d.nodes.len() {
+        let me = i.to_u32()
+        match d.nodes[i].el {
+            .Choice => {
+                if d.attr(me, "value").is_none() { d.nodes[i].value = d.inner_text(me).trim() }
+            }
+            .Area => if d.nodes[i].bind == NONE && d.attr(me, "value").is_none() { d.nodes[i].value = d.inner_text(me) },
+            _ => {}
+        }
+    }
+    for i in 0..d.nodes.len() {
+        if d.nodes[i].el != .Select { continue }
+        let options = d.options(i.to_u32())
+        let given = d.nodes[i].bind != NONE || d.attr(i.to_u32(), "value").is_some()
+        if !given {
+            if options.len() > 0 { d.nodes[i].value = d.node(options[0]).value.clone() }
+            for o in options { if d.node(o).checked { d.nodes[i].value = d.node(o).value.clone() } }
+        }
+        for o in options {
+            let same = d.node(o).value == d.nodes[i].value
+            d.nodes[o.to_u64()].checked = same
+        }
+    }
+}
+
+fn Dom.options(d: Dom, select: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let o = d.node(select).first
+    while o != NONE {
+        if d.node(o).el == .Choice { out.push(o) }
+        o = d.node(o).next
+    }
+    out
+}
+
+/// All the text inside a node.
+fn Dom.inner_text(d: Dom, n: u32) -> str {
+    if d.node(n).el == .Text { return d.node(n).text.clone() }
+    let out = ""
+    let k = d.node(n).first
+    while k != NONE {
+        out.push(d.inner_text(k))
+        k = d.node(k).next
+    }
+    out
+}
