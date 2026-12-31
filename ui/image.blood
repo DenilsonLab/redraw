@@ -1,13 +1,188 @@
-/// Pictures for `<img>`.
+/// Pictures for `<img>`, and reading and writing PNG files.
 namespace redraw_ui
 
-/// Pixels in the format of `redraw`, already multiplied by their opacity.
-struct Picture { name: str, w: u32, h: u32, pixels: Vec<u32> }
+/// Pixels in the format of `redraw`.
+pub struct Picture { pub name: str = "", pub w: u32, pub h: u32, pub pixels: Vec<u32> }
 
-struct Pictures { list: Vec<Picture> = [] }
+/// The loaded pictures, and copies of them in the sizes that the page uses.
+struct Pictures { list: Vec<Picture> = [], sized: Vec<Picture> = [] }
 
 /// The picture with this `src`, or `NONE`.
 fn Pictures.find(p: Pictures, name: str) -> u32 {
     for i in 0..p.list.len() { if p.list[i].name == name { return i.to_u32() } }
     NONE
+}
+
+/// The place in `sized` of a picture with these sizes, made if needed.
+fn Pictures.resized(mut p: Pictures, name: str, w: u32, h: u32) -> u32 {
+    for i in 0..p.sized.len() { if p.sized[i].w == w && p.sized[i].h == h && p.sized[i].name == name { return i.to_u32() } }
+    let from = p.find(name)
+    if from == NONE || w == 0 || h == 0 || w > 16000 || h > 16000 { return NONE }
+    // Resizing a window can ask for many sizes.
+    if p.sized.len() > 64 { p.sized.clear() }
+    let made = resize(p.list[from.to_u64()], w, h)
+    p.sized.push(move made)
+    (p.sized.len() - 1).to_u32()
+}
+
+/// Averages the pixels that fall in each new one, or blends the closest ones to enlarge.
+priv fn resize(p: Picture, w: u32, h: u32) -> Picture {
+    let out: Vec<u32> = Vec.with_capacity((w * h).to_u64())
+    let kx = p.w.to_f32() / w.to_f32()
+    let ky = p.h.to_f32() / h.to_f32()
+    for y in 0..h {
+        let y0 = y.to_f32() * ky
+        for x in 0..w {
+            let x0 = x.to_f32() * kx
+            out.push(average(p, x0, y0, kx, ky))
+        }
+    }
+    Picture { name: p.name.clone(), w, h, pixels: move out }
+}
+
+priv fn average(p: Picture, x0: f32, y0: f32, kx: f32, ky: f32) -> u32 {
+    // When enlarging, the window is still one pixel wide, which blends neighbors.
+    let wide = std.num.max(kx, 1.0f32)
+    let tall = std.num.max(ky, 1.0f32)
+    let ax = x0 + kx / 2.0 - wide / 2.0
+    let ay = y0 + ky / 2.0 - tall / 2.0
+    let sum: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    let total: f32 = 0.0
+    let iy = std.f32.floor(ay)
+    while iy < ay + tall {
+        let part_y = std.num.min(iy + 1.0, ay + tall) - std.num.max(iy, ay)
+        let ix = std.f32.floor(ax)
+        while ix < ax + wide {
+            let part = part_y * (std.num.min(ix + 1.0, ax + wide) - std.num.max(ix, ax))
+            let sx = std.f32.clamp(ix, 0.0, (p.w - 1).to_f32()).to_u64()
+            let sy = std.f32.clamp(iy, 0.0, (p.h - 1).to_f32()).to_u64()
+            let c = p.pixels[sy * p.w.to_u64() + sx]
+            // Colors count as much as they are visible.
+            let a = part * (c >> 24).to_f32()
+            sum[0] += a * (c & 255).to_f32()
+            sum[1] += a * ((c >> 8) & 255).to_f32()
+            sum[2] += a * ((c >> 16) & 255).to_f32()
+            sum[3] += a
+            total += part
+            ix += 1.0
+        }
+        iy += 1.0
+    }
+    if sum[3] <= 0.0 { return 0 }
+    redraw.rgba((sum[0] / sum[3] + 0.5).to_u32(), (sum[1] / sum[3] + 0.5).to_u32(), (sum[2] / sum[3] + 0.5).to_u32(), std.num.min((sum[3] / total + 0.5).to_u32(), 255u32))
+}
+
+/// Reads a PNG file, or says why it can't.
+pub fn read_png(data: Vec<u8>) -> Result<Picture, str> {
+    let magic: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
+    if data.len() < 33 { return .Err("not a PNG file") }
+    for i: u64 in 0..8 { if data[i] != magic[i] { return .Err("not a PNG file") } }
+    let w = be32(data, 16)
+    let h = be32(data, 20)
+    let depth = data[24].to_u64()
+    let kind = data[25]
+    if data[28] != 0 { return .Err("interlaced PNG files are not supported") }
+    let channels: u64 = match kind { 0 => 1, 2 => 3, 3 => 1, 4 => 2, 6 => 4, _ => return .Err("unknown PNG color type") }
+    if (depth != 8 && depth != 16 && !((kind == 0 || kind == 3) && (depth == 1 || depth == 2 || depth == 4))) || (kind == 3 && depth == 16) { return .Err("unknown PNG depth") }
+    if w == 0 || h == 0 || w > 16000 || h > 16000 { return .Err("the picture is empty or larger than 16000 pixels") }
+    let packed: Vec<u8> = []
+    let palette: Vec<u32> = []
+    let clear: Vec<u8> = []
+    let at: u64 = 8
+    while at + 12 <= data.len() {
+        let len = be32(data, at)
+        let body = at + 8
+        if len > data.len() - body { return .Err("the PNG file is cut short") }
+        let name = be32(data, at + 4)
+        if name == 0x49444154 { packed.append_copy(data.view_of()[body..body + len].to_vec()) }
+        if name == 0x504c5445 { for i in 0..len / 3 { palette.push(redraw.rgb(data[body + i * 3].to_u32(), data[body + i * 3 + 1].to_u32(), data[body + i * 3 + 2].to_u32())) } }
+        if name == 0x74524e53 { clear = data.view_of()[body..body + len].to_vec() }
+        at = body + len + 4
+    }
+    let bits = channels * depth
+    let row = (w * bits + 7) / 8
+    let step = std.num.max(bits / 8, 1u64)
+    let options = std.compress.deflate.Options.default()
+    options.max_out = (row + 1) * h
+    let raw = std.compress.deflate.inflate_zlib(packed, options) catch { _ => { return .Err("the PNG file is damaged") } }
+    if raw.len() < (row + 1) * h { return .Err("the PNG file is cut short") }
+    let out: Vec<u32> = Vec.with_capacity(w * h)
+    for y in 0..h {
+        let line = y * (row + 1)
+        let filter = raw[line]
+        if filter > 4 { return .Err("the PNG file is damaged") }
+        for i in 0..row {
+            let p = line + 1 + i
+            let a: u32 = if i >= step { raw[p - step].to_u32() } else { 0 }
+            let b: u32 = if y > 0 { raw[p - row - 1].to_u32() } else { 0 }
+            let c: u32 = if y > 0 && i >= step { raw[p - row - 1 - step].to_u32() } else { 0 }
+            let add: u32 = match filter { 0 => 0, 1 => a, 2 => b, 3 => (a + b) / 2, _ => paeth(a, b, c) }
+            raw[p] = ((raw[p].to_u32() + add) & 255).to_u8()
+        }
+        for x in 0..w {
+            if depth < 8 || kind == 3 {
+                let v = if depth == 8 { raw[line + 1 + x].to_u64() } else {
+                    (raw[line + 1 + x * depth / 8].to_u64() >> (8 - depth - (x * depth) % 8)) & ((1u64 << depth) - 1)
+                }
+                if kind == 3 {
+                    if v >= palette.len() { return .Err("the PNG file is damaged") }
+                    out.push((palette[v] & 0xffffff) | ((if v < clear.len() { clear[v].to_u32() } else { 255 }) << 24))
+                } else {
+                    let g = (v * 255 / ((1u64 << depth) - 1)).to_u32()
+                    out.push(redraw.rgb(g, g, g))
+                }
+                continue
+            }
+            // With 16 bits per channel, the first byte is enough.
+            let size = depth / 8
+            let p = line + 1 + x * channels * size
+            let v: [u32; 4] = [0, 0, 0, 255]
+            for i in 0..channels { v[i] = raw[p + i * size].to_u32() }
+            out.push(match channels { 1 => redraw.rgb(v[0], v[0], v[0]), 2 => redraw.rgba(v[0], v[0], v[0], v[1]), _ => redraw.rgba(v[0], v[1], v[2], v[3]) })
+        }
+    }
+    .Ok(Picture { w: w.to_u32(), h: h.to_u32(), pixels: move out })
+}
+
+priv fn paeth(a: u32, b: u32, c: u32) -> u32 {
+    let p = a.to_i64() + b.to_i64() - c.to_i64()
+    let pa = std.i64.abs(p - a.to_i64())
+    let pb = std.i64.abs(p - b.to_i64())
+    let pc = std.i64.abs(p - c.to_i64())
+    if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+}
+
+/// Makes a PNG file.
+pub fn write_png(p: Picture) -> Vec<u8> {
+    let raw: Vec<u8> = Vec.with_capacity(((p.w * 3 + 1) * p.h).to_u64())
+    for y in 0..p.h.to_u64() {
+        raw.push(0)
+        for x in 0..p.w.to_u64() {
+            let c = p.pixels[y * p.w.to_u64() + x]
+            raw.push((c & 255).to_u8())
+            raw.push(((c >> 8) & 255).to_u8())
+            raw.push(((c >> 16) & 255).to_u8())
+        }
+    }
+    let out: Vec<u8> = [137, 80, 78, 71, 13, 10, 26, 10]
+    let head: Vec<u8> = []
+    put32(mut head, p.w)
+    put32(mut head, p.h)
+    for b in [8u8, 2, 0, 0, 0] { head.push(b) }
+    chunk(mut out, "IHDR", head)
+    chunk(mut out, "IDAT", std.compress.deflate.deflate_zlib(raw))
+    chunk(mut out, "IEND", [])
+    out
+}
+
+priv fn put32(mut out: Vec<u8>, v: u32) {
+    for i: u32 in 0..4 { out.push(((v >> (24 - i * 8)) & 255).to_u8()) }
+}
+
+priv fn chunk(mut out: Vec<u8>, name: str, data: Vec<u8>) {
+    put32(mut out, data.len().to_u32())
+    let from = out.len()
+    for i in 0..name.len() { out.push(name.byte(i)) }
+    out.append_copy(data)
+    put32(mut out, std.hash.crc32(out.view_of()[from..out.len()]))
 }

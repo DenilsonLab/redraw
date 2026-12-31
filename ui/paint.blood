@@ -1,0 +1,516 @@
+/// Turns a page that has been laid out into a list of things to draw. Comparing it with the list of
+/// the previous frame tells which areas of the window changed, and only those are drawn again.
+namespace redraw_ui
+
+@derive(Copy, Eq, Show)
+enum CmdKind { Round, Border, Shadow, Text, Stroke, Picture }
+
+@derive(Copy)
+struct Cmd {
+    kind: CmdKind
+    area: Area
+    clip: Area
+    radius: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    /// Border widths, or the end and the width of a stroke.
+    border: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    colors: [u32; 4] = [0, 0, 0, 0]
+    x: f32 = 0.0
+    y: f32 = 0.0
+    blur: f32 = 0.0
+    pen: Pen = Pen {}
+    /// Text, or the name of a picture, in `List.words`. The hash stands for it in comparisons.
+    from: u64 = 0
+    to: u64 = 0
+    hash: u64 = 0
+}
+
+fn Cmd.same(a: Cmd, b: Cmd) -> bool {
+    if a.kind != b.kind || a.area != b.area || a.clip != b.clip || a.hash != b.hash || a.x != b.x || a.y != b.y || a.blur != b.blur || a.pen != b.pen { return false }
+    for i: u64 in 0..4 { if a.colors[i] != b.colors[i] || a.border[i] != b.border[i] || a.radius[i] != b.radius[i] { return false } }
+    true
+}
+
+/// Where a command draws.
+fn Cmd.bounds(c: Cmd) -> Area {
+    let grow = if c.kind == .Shadow { std.f32.ceil(c.blur).to_i64() + 1 } else { 0 }
+    Area { x0: c.area.x0 - grow, y0: c.area.y0 - grow, x1: c.area.x1 + grow, y1: c.area.y1 + grow }.meet(c.clip)
+}
+
+/// A scrollbar. `track` is where the thumb can move.
+@derive(Copy)
+struct Bar { node: u32, tall: bool, track: Area, thumb: Area }
+
+/// What was drawn, plus where each element ended up, from back to front, to find what is under the
+/// pointer.
+struct List { cmds: Vec<Cmd> = [], words: std.bytes.Bytes = std.bytes.Bytes.new(), hits: Vec<(u32, Area)> = [], bars: Vec<Bar> = [] }
+
+/// The text field in use. `anchor` and `caret` are the ends of the selection, in bytes.
+@derive(Copy)
+struct Typing { node: u32 = 0xffffffff, anchor: u64 = 0, caret: u64 = 0, slide: f32 = 0.0, blink: bool = true }
+
+/// What the user has done to the page: how far each node is scrolled, and what they are typing.
+struct Eye { scroll: Vec<(f32, f32)>, typing: Typing, w: f32, h: f32 }
+
+@derive(Copy)
+struct Layer { z: i32, node: u32, x: f32, y: f32, clip: Area, fade: f32 }
+
+struct Painter { list: List, layers: Vec<Layer>, holds_out: Vec<bool> }
+
+fn List.build(doc: Doc, l: Layout, eye: Eye) -> List {
+    let p = Painter { list: List {}, layers: [], holds_out: Vec.filled(doc.dom.nodes.len(), false) }
+    for out in l.later {
+        let up = out.0
+        while up != NONE && !p.holds_out[up.to_u64()] { p.holds_out[up.to_u64()] = true; up = doc.dom.node(up).parent }
+    }
+    let all = Area { x1: whole(eye.w), y1: whole(eye.h) }
+    // The background of the page covers the whole window.
+    let back: u32 = 0xffffffff
+    let body = doc.dom.node(0).last
+    if doc.look(0).background != 0 { back = doc.look(0).background } else if body != NONE && doc.look(body).background != 0 { back = doc.look(body).background }
+    p.list.round(all, all, [0.0, 0.0, 0.0, 0.0], back | 0xff000000)
+    p.stack(doc, l, eye, Layer { z: 0, node: 0, x: 0.0, y: 0.0, clip: all, fade: 1.0 })
+    let Painter { list, .. } = move p
+    move list
+}
+
+fn List.round(mut o: List, clip: Area, area: Area, radius: [f32; 4], color: u32) {
+    if (color >> 24) == 0 || area.meet(clip).is_empty() { return }
+    o.cmds.push(Cmd { kind: .Round, area, clip, radius, colors: [color, 0, 0, 0] })
+}
+
+fn List.text(mut o: List, clip: Area, x: f32, y: f32, w: f32, text: str, pen: Pen) {
+    let tall = pen.size.to_i64() + 2
+    let at = whole(y)
+    let area = Area { x0: std.f32.floor(x).to_i64() - 2 - tall / 4, y0: at - tall - tall / 3, x1: std.f32.ceil(x + w).to_i64() + 2 + tall / 3, y1: at + tall / 2 }
+    if text.len() == 0 || (pen.color >> 24) == 0 || area.meet(clip).is_empty() { return }
+    let from = o.words.len()
+    o.words.push_str(text)
+    o.cmds.push(Cmd { kind: .Text, area, clip, x, y, pen, from, to: o.words.len(), hash: hash_text(text) })
+}
+
+fn List.stroke(mut o: List, clip: Area, ax: f32, ay: f32, bx: f32, by: f32, width: f32, color: u32) {
+    let g = std.f32.ceil(width).to_i64() + 1
+    let area = Area { x0: whole(std.num.min(ax, bx)) - g, y0: whole(std.num.min(ay, by)) - g, x1: whole(std.num.max(ax, bx)) + g, y1: whole(std.num.max(ay, by)) + g }
+    if area.meet(clip).is_empty() { return }
+    o.cmds.push(Cmd { kind: .Stroke, area, clip, x: ax, y: ay, border: [bx, by, width, 0.0], colors: [color, 0, 0, 0] })
+}
+
+priv fn faded(color: u32, fade: f32) -> u32 {
+    if fade >= 1.0 { return color }
+    (color & 0xffffff) | (((color >> 24).to_f32() * fade).to_u32() << 24)
+}
+
+/// Paints a node, and then what floats over it: absolute, fixed and `z-index` boxes.
+fn Painter.stack(mut p: Painter, doc: Doc, l: Layout, eye: Eye, at: Layer) {
+    let from = p.layers.len()
+    p.node(doc, l, eye, at)
+    let mine: Vec<Layer> = [p.layers[i] for i in from..p.layers.len()]
+    p.layers.truncate(from)
+    // Insertion sort keeps the page order between equals.
+    for i in 1..std.num.max(mine.len(), 1u64) {
+        let one = mine[i]
+        let j = i
+        while j > 0 && mine[j - 1].z > one.z { mine[j] = mine[j - 1]; j -= 1 }
+        mine[j] = one
+    }
+    for one in mine { p.stack(doc, l, eye, one) }
+}
+
+fn Painter.children(mut p: Painter, doc: Doc, l: Layout, eye: Eye, n: u32, at: Layer) {
+    let c = doc.dom.node(n).first
+    while c != NONE {
+        let next = doc.dom.node(c).next
+        let b = l.boxes[c.to_u64()]
+        if b.runs_to > b.runs_from { p.runs(doc, l, b, at) }
+        if doc.dom.node(c).el != .Text && doc.look(c).display != .None {
+            let k = doc.look(c)
+            let one = Layer { node: c, z: k.z, ..at }
+            if k.position == .Fixed {
+                // Fixed boxes ignore the scrolling of what contains them.
+                let (x, y) = l.origin(doc, n)
+                p.layers.push(Layer { x, y, clip: Area { x1: whole(eye.w), y1: whole(eye.h) }, ..one })
+            } else if k.position == .Absolute || (k.has_z && k.position == .Relative) {
+                p.layers.push(one)
+            } else { p.node(doc, l, eye, one) }
+        }
+        c = next
+    }
+}
+
+fn Painter.runs(mut p: Painter, doc: Doc, l: Layout, b: Box, at: Layer) {
+    for i in b.runs_from..b.runs_to {
+        let r = l.runs[i.to_u64()]
+        let k = doc.look(r.node)
+        let x = at.x + r.x
+        let y = at.y + r.y
+        let (line, up) = doc.line(k)
+        let spot = Area.snap(x, y - up, r.w, line)
+        if spot.meet(at.clip).is_empty() && r.w > 0.0 { continue }
+        p.list.hits.push((doc.dom.node(r.node).parent, spot.meet(at.clip)))
+        if !k.visible { continue }
+        let words = doc.dom.node(r.node).text[r.from.to_u64()..r.to.to_u64()].clone()
+        if words.contains("\n") || words.contains("\t") || words.contains("\r") { words = words.replace("\n", " ").replace("\r", " ").replace("\t", if k.space == .Pre || k.space == .PreWrap { "    " } else { " " }) }
+        if r.dots { words.push("…") }
+        let color = faded(k.color, at.fade)
+        p.list.text(at.clip, x, y, r.w + if r.dots { k.size } else { 0.0 }, words, Pen { face: doc.face(k), size: k.size, letter: k.letter, italic: k.italic, color })
+        let thick = std.num.max(std.f32.round(k.size / 14.0), 1.0f32)
+        if k.underline { p.list.round(at.clip, Area.snap(x, y + thick * 2.0, r.w, thick), [0.0, 0.0, 0.0, 0.0], color) }
+        if k.strike { p.list.round(at.clip, Area.snap(x, y - k.size * 0.3, r.w, thick), [0.0, 0.0, 0.0, 0.0], color) }
+    }
+}
+
+fn Painter.node(mut p: Painter, doc: Doc, l: Layout, eye: Eye, at: Layer) {
+    let n = at.node
+    let node = doc.dom.node(n)
+    let k = doc.look(n)
+    let b = l.boxes[n.to_u64()]
+    let x = at.x + b.x
+    let y = at.y + b.y
+    if doc.is_inline(n) && !doc.is_atom(n) {
+        // Its contents are placed relative to the block that contains the line.
+        p.children(doc, l, eye, n, at)
+        return
+    }
+    let area = Area.snap(x, y, b.w, b.h)
+    let fade = at.fade * k.opacity
+    // Skips what is far from view, unless something in it floats away.
+    let reach = Area.snap(x - 100.0, y - 100.0, std.num.max(b.w, b.inner_w) + 200.0, std.num.max(b.h, b.inner_h) + 200.0)
+    if reach.meet(at.clip).is_empty() && !p.holds_out[n.to_u64()] { return }
+    if node.el == .Dialog {
+        let all = Area { x1: whole(eye.w), y1: whole(eye.h) }
+        p.list.round(all, all, [0.0, 0.0, 0.0, 0.0], redraw.rgba(0, 0, 0, 110))
+        p.list.hits.push((n, all))
+    }
+    p.list.hits.push((n, area.meet(at.clip)))
+    if k.visible { p.list.shell(k, area, at.clip, fade) }
+    let e = edges(k, b.w)
+    let inner = Area { x0: area.x0 + e[3].to_i64(), y0: area.y0 + e[0].to_i64(), x1: area.x1 - e[1].to_i64(), y1: area.y1 - e[2].to_i64() }
+    if k.visible { p.control(doc, l, eye, n, k, Layer { x: x + e[3], y: y + e[0], clip: at.clip, fade, ..at }, std.num.max(b.w - e[1] - e[3], 0.0f32), std.num.max(b.h - e[0] - e[2], 0.0f32)) }
+    match node.el { .Select | .Area | .Field => { if node.el == .Area { p.bars(n, k, b, inner, at.clip, eye) }; return }, _ => {} }
+    let clip = at.clip
+    let scroll: (f32, f32) = (0.0, 0.0)
+    let clips = k.overflow_x != .Visible || k.overflow_y != .Visible || n == 0
+    if clips {
+        let view = Area { x0: area.x0 + k.border[3].to_i64(), y0: area.y0 + k.border[0].to_i64(), x1: area.x1 - k.border[1].to_i64(), y1: area.y1 - k.border[2].to_i64() }
+        clip = clip.meet(view)
+        scroll = eye.scroll[n.to_u64()]
+        inner = view
+    }
+    p.children(doc, l, eye, n, Layer { x: x - scroll.0, y: y - scroll.1, clip, fade, ..at })
+    if clips { p.bars(n, k, b, inner, at.clip, eye) }
+}
+
+/// Shadow, background, border and outline.
+fn List.shell(mut o: List, k: Look, area: Area, clip: Area, fade: f32) {
+    if (k.shadow_color >> 24) > 0 {
+        let s = Area {
+            x0: area.x0 + whole(k.shadow_x - k.shadow_spread), y0: area.y0 + whole(k.shadow_y - k.shadow_spread),
+            x1: area.x1 + whole(k.shadow_x + k.shadow_spread), y1: area.y1 + whole(k.shadow_y + k.shadow_spread),
+        }
+        let r = std.num.min(k.radius[0], (area.y1 - area.y0).to_f32() / 2.0)
+        o.cmds.push(Cmd { kind: .Shadow, area: s, clip, radius: [r, r, r, r], blur: k.shadow_blur, colors: [faded(k.shadow_color, fade), 0, 0, 0] })
+    }
+    let has_border = false
+    let solid = true
+    for i: u64 in 0..4 {
+        if k.border[i] > 0.0 && (k.border_color[i] >> 24) > 0 { has_border = true }
+        if k.border[i] < 1.0 || (k.border_color[i] >> 24) < 255 { solid = false }
+    }
+    if solid && (k.background >> 24) > 0 && k.radius[0] > 0.0 {
+        // Under a border, the background is a bit rounder, so it doesn't show around the corners.
+        let r = k.radius
+        for i: u64 in 0..4 { r[i] += 0.5 }
+        o.round(clip, area, r, faded(k.background, fade))
+    } else { o.round(clip, area, k.radius, faded(k.background, fade)) }
+    if has_border && !area.meet(clip).is_empty() {
+        let c = k.border_color
+        o.cmds.push(Cmd { kind: .Border, area, clip, radius: k.radius, border: k.border, colors: [faded(c[0], fade), faded(c[1], fade), faded(c[2], fade), faded(c[3], fade)] })
+    }
+    if k.outline > 0.0 {
+        let g = whole(k.outline + k.outline_gap)
+        let r = k.radius
+        for i: u64 in 0..4 { if r[i] > 0.0 { r[i] += g.to_f32() } }
+        let c = faded(k.outline_color, fade)
+        let t = k.outline
+        o.cmds.push(Cmd { kind: .Border, area: Area { x0: area.x0 - g, y0: area.y0 - g, x1: area.x1 + g, y1: area.y1 + g }, clip, radius: r, border: [t, t, t, t], colors: [c, c, c, c] })
+    }
+}
+
+/// The inside of a control, in a content box of size (w, h) at (at.x, at.y).
+fn Painter.control(mut p: Painter, doc: Doc, l: Layout, eye: Eye, n: u32, k: Look, at: Layer, w: f32, h: f32) {
+    let node = doc.dom.node(n)
+    let color = faded(k.color, at.fade)
+    let accent = faded(k.accent, at.fade)
+    let em = k.size
+    let middle = at.y + h / 2.0
+    match node.el {
+        .Field | .Area => p.typed(doc, eye, n, k, at, w, h),
+        .Select => {
+            let text = ""
+            for o in doc.dom.options(n) { if doc.dom.node(o).checked { text = doc.dom.inner_text(o).trim() } }
+            let pen = Pen { face: doc.face(k), size: em, letter: k.letter, italic: k.italic, color }
+            let (line, up) = doc.line(k)
+            p.list.text(at.clip.meet(Area.snap(at.x, at.y - em, w - em, h + em * 2.0)), at.x, middle - line / 2.0 + up, w, text, pen)
+            let x = at.x + w - em * 0.4
+            p.list.stroke(at.clip, x - em * 0.28, middle - em * 0.12, x, middle + em * 0.16, em * 0.12, color)
+            p.list.stroke(at.clip, x, middle + em * 0.16, x + em * 0.28, middle - em * 0.12, em * 0.12, color)
+        }
+        .Check => {
+            if node.checked {
+                let s = std.num.min(w, h)
+                let x = at.x + (w - s) / 2.0
+                let y = at.y + (h - s) / 2.0
+                p.list.stroke(at.clip, x + s * 0.22, y + s * 0.53, x + s * 0.42, y + s * 0.73, s * 0.14, color)
+                p.list.stroke(at.clip, x + s * 0.42, y + s * 0.73, x + s * 0.78, y + s * 0.3, s * 0.14, color)
+            }
+        }
+        .Radio => {
+            if node.checked {
+                let s = std.num.min(w, h) * 0.25
+                p.list.stroke(at.clip, at.x + w / 2.0, middle, at.x + w / 2.0, middle, s * 2.0, color)
+            }
+        }
+        .Range => {
+            let part = doc.range_part(n).to_f32()
+            let r = em * 0.55
+            let t = std.num.max(em * 0.28, 2.0f32)
+            let round: [f32; 4] = [t, t, t, t]
+            let knob = at.x + r + (w - r * 2.0) * part
+            p.list.round(at.clip, Area.snap(at.x, middle - t / 2.0, w, t), round, (color & 0xffffff) | ((color >> 24) / 5 << 24))
+            p.list.round(at.clip, Area.snap(at.x, middle - t / 2.0, knob - at.x, t), round, accent)
+            p.list.stroke(at.clip, knob, middle, knob, middle, r * 2.0, accent)
+            p.list.stroke(at.clip, knob, middle, knob, middle, r * 1.1, faded(0xffffffff, at.fade))
+        }
+        .Progress => {
+            let most = doc.dom.number(n, "max", 1.0)
+            let v = std.num.parse_f64(node.value.trim()) ?? 0.0
+            let part = if most > 0.0 { std.f64.clamp(v / most, 0.0, 1.0).to_f32() } else { 0.0 }
+            if part > 0.0 { p.list.round(at.clip, Area.snap(at.x, at.y, w * part, h), k.radius, accent) }
+        }
+        .Image => {
+            let src = doc.dom.attr(n, "src") ?? ""
+            let area = Area.snap(at.x, at.y, w, h)
+            if doc.pictures.find(src) != NONE && !area.meet(at.clip).is_empty() {
+                let from = p.list.words.len()
+                p.list.words.push_str(src)
+                p.list.cmds.push(Cmd { kind: .Picture, area, clip: at.clip, radius: k.radius, blur: at.fade, from, to: p.list.words.len(), hash: hash_text(src) })
+            }
+        }
+        .Item => {
+            let up = doc.dom.node(node.parent)
+            if k.markers {
+                let base = at.y + l.boxes[n.to_u64()].base - edges(k, w)[0]
+                if up.tag == "ol" {
+                    let text = "${node.index + 1}."
+                    let wide = doc.fonts.text_width(doc.face(k), text, em, 0.0)
+                    p.list.text(at.clip, at.x - wide - em * 0.5, base, wide, text, Pen { face: doc.face(k), size: em, color })
+                } else { p.list.stroke(at.clip, at.x - em * 0.8, base - em * 0.3, at.x - em * 0.8, base - em * 0.3, em * 0.32, color) }
+            }
+        }
+        _ => {}
+    }
+
+}
+
+/// Where the value of a range is, from 0 to 1.
+fn Doc.range_part(d: Doc, n: u32) -> f64 {
+    let low = d.dom.number(n, "min", 0.0)
+    let high = d.dom.number(n, "max", 100.0)
+    if high <= low { return 0.0 }
+    std.f64.clamp(((std.num.parse_f64(d.dom.node(n).value.trim()) ?? low) - low) / (high - low), 0.0, 1.0)
+}
+
+/// The text of a field as it is shown: a password is dots.
+fn Doc.shown(d: Doc, n: u32) -> str {
+    let v = d.dom.node(n).value.clone()
+    if (d.dom.attr(n, "type") ?? "") == "password" { return "•".repeat(count_chars(v)) }
+    v
+}
+
+/// The place in the shown text of a place in the value.
+fn Doc.shown_at(d: Doc, n: u32, at: u64) -> u64 {
+    if (d.dom.attr(n, "type") ?? "") != "password" { return at }
+    count_chars(d.dom.node(n).value[0..at].clone()) * 3
+}
+
+/// The lines of a text area `w` wide, as ranges of its text.
+fn Doc.area_lines(d: Doc, k: Look, text: str, w: f32) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let face = d.face(k)
+    let from: u64 = 0
+    let gap: u64 = 0
+    let x: f32 = 0.0
+    let i: u64 = 0
+    while i < text.len() {
+        let c = char_from(text, i)
+        let step = char_len(text.byte(i))
+        if c == '\n' {
+            out.push((from, i))
+            from = i + 1
+            gap = from
+            x = 0.0
+            i += 1
+            continue
+        }
+        x += d.fonts.advance(face, c, k.size) + k.letter
+        if x > w + 0.02 && i > from && c != ' ' {
+            // Goes back to the last space, if the line has one.
+            let cut = if gap > from { gap } else { i }
+            out.push((from, cut))
+            from = cut
+            gap = cut
+            x = d.fonts.text_width(face, text[cut..i + step].clone(), k.size, k.letter)
+        }
+        i += step
+        if c == ' ' { gap = i }
+    }
+    out.push((from, text.len()))
+    out
+}
+
+fn Painter.typed(mut p: Painter, doc: Doc, eye: Eye, n: u32, k: Look, at: Layer, w: f32, h: f32) {
+    let node = doc.dom.node(n)
+    let text = doc.shown(n)
+    let face = doc.face(k)
+    let (line, up) = doc.line(k)
+    let pen = Pen { face, size: k.size, letter: k.letter, italic: k.italic, color: faded(k.color, at.fade) }
+    let mine = eye.typing.node == n
+    let area = node.el == .Area
+    // A little more room than the content box, so the caret and accents fit.
+    let clip = at.clip.meet(Area.snap(at.x - 2.0, at.y - 2.0, w + 4.0, h + 4.0))
+    let x = at.x - if mine && !area { eye.typing.slide } else { 0.0 }
+    let top = if area { at.y - eye.scroll[n.to_u64()].1 } else { at.y + (h - line) / 2.0 }
+    if text.len() == 0 {
+        let hold = doc.dom.attr(n, "placeholder") ?? ""
+        p.list.text(clip, x, top + up, w, hold, Pen { color: (pen.color & 0xffffff) | ((pen.color >> 24) / 2 << 24), ..pen })
+    }
+    let lines: Vec<(u64, u64)> = if area { doc.area_lines(k, text, w) } else { [(0u64, text.len())] }
+    let a: u64 = 0
+    let b: u64 = 0
+    let caret: u64 = 0
+    if mine {
+        a = doc.shown_at(n, std.num.min(eye.typing.anchor, eye.typing.caret))
+        b = doc.shown_at(n, std.num.max(eye.typing.anchor, eye.typing.caret))
+        caret = doc.shown_at(n, eye.typing.caret)
+    }
+    for i in 0..lines.len() {
+        let (from, to) = lines[i]
+        let y = top + line * i.to_f32()
+        if y + line < clip.y0.to_f32() || y > clip.y1.to_f32() { continue }
+        if mine && b > a && b > from && a <= to {
+            let left = doc.fonts.text_width(face, text[from..std.num.max(a, from)].clone(), k.size, k.letter)
+            let right = doc.fonts.text_width(face, text[from..std.num.min(b, to)].clone(), k.size, k.letter) + if b > to { k.size * 0.3 } else { 0.0 }
+            p.list.round(clip, Area.snap(x + left, y, right - left, line), [0.0, 0.0, 0.0, 0.0], (k.accent & 0xffffff) | (80 << 24))
+        }
+        let piece = text[from..to].clone()
+        p.list.text(clip, x, y + up, doc.fonts.text_width(face, piece, k.size, k.letter), piece, pen)
+        let last = i + 1 == lines.len() || lines[i + 1].0 > caret
+        if mine && eye.typing.blink && caret >= from && last && caret <= std.num.max(to, from) {
+            let cx = x + doc.fonts.text_width(face, text[from..caret].clone(), k.size, k.letter)
+            p.list.round(clip, Area.snap(cx, y + line * 0.12, std.num.max(std.f32.round(k.size / 11.0), 1.0f32), line * 0.76), [0.0, 0.0, 0.0, 0.0], pen.color)
+        }
+    }
+}
+
+/// The scrollbars of a box, when its contents don't fit.
+fn Painter.bars(mut p: Painter, n: u32, k: Look, b: Box, view: Area, clip: Area, eye: Eye) {
+    let (sx, sy) = eye.scroll[n.to_u64()]
+    let (mx, my) = b.most_scroll(k)
+    let wide = std.num.max(whole(k.size * 0.45), 4i64)
+    let color = (k.color & 0xffffff) | (90 << 24)
+    if my > 0.5 && (k.overflow_y == .Scroll || n == 0) {
+        let track = Area { x0: view.x1 - wide - 2, x1: view.x1 - 2, y0: view.y0 + 2, y1: view.y1 - 2 }
+        p.bar(n, true, track, sy / my, b.h / (b.h + my), clip, color)
+    }
+    if mx > 0.5 && (k.overflow_x == .Scroll || n == 0) {
+        let track = Area { y0: view.y1 - wide - 2, y1: view.y1 - 2, x0: view.x0 + 2, x1: view.x1 - 2 }
+        p.bar(n, false, track, sx / mx, b.w / (b.w + mx), clip, color)
+    }
+}
+
+/// How far a box can scroll.
+fn Box.most_scroll(b: Box, k: Look) -> (f32, f32) {
+    let e = edges(k, b.w)
+    (std.num.max(b.inner_w - (b.w - e[1] - e[3]), 0.0f32), std.num.max(b.inner_h - (b.h - e[0] - e[2]), 0.0f32))
+}
+
+priv fn Painter.bar(mut p: Painter, node: u32, tall: bool, track: Area, part: f32, share: f32, clip: Area, color: u32) {
+    let len = (if tall { track.y1 - track.y0 } else { track.x1 - track.x0 }).to_f32()
+    let size = std.num.min(std.num.max(len * share, 20.0f32), len)
+    let from = whole((len - size) * part)
+    let thumb = if tall { Area { y0: track.y0 + from, y1: track.y0 + from + whole(size), ..track } } else { Area { x0: track.x0 + from, x1: track.x0 + from + whole(size), ..track } }
+    if thumb.is_empty() { return }
+    p.list.round(clip, thumb, [100.0, 100.0, 100.0, 100.0], color)
+    p.list.bars.push(Bar { node, tall, track, thumb })
+}
+
+/// The areas where two lists differ, at most eight.
+fn changes(old: List, new: List) -> Vec<Area> {
+    let out: Vec<Area> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < old.cmds.len() || j < new.cmds.len() {
+        if i < old.cmds.len() && j < new.cmds.len() && old.cmds[i].same(new.cmds[j]) { i += 1; j += 1; continue }
+        // Looks for the closest place where both lists go on alike.
+        let skip_i = old.cmds.len() - i
+        let skip_j = new.cmds.len() - j
+        for far: u64 in 1..25 {
+            let hit = false
+            for a in 0..far + 1 {
+                let b = far - a
+                if i + a < old.cmds.len() && j + b < new.cmds.len() && old.cmds[i + a].same(new.cmds[j + b]) {
+                    skip_i = a
+                    skip_j = b
+                    hit = true
+                    break
+                }
+            }
+            if hit { break }
+        }
+        for a in i..i + skip_i { add_area(mut out, old.cmds[a].bounds()) }
+        for b in j..j + skip_j { add_area(mut out, new.cmds[b].bounds()) }
+        i += skip_i
+        j += skip_j
+    }
+    out
+}
+
+/// Adds an area, joining it to one that it nearly covers, or to the closest if there are too many.
+fn add_area(mut out: Vec<Area>, area: Area) {
+    if area.is_empty() { return }
+    let best: u64 = 0
+    let waste: i64 = 0x7fffffffffff
+    for i in 0..out.len() {
+        let more = out[i].join(area).size() - out[i].size() - area.size()
+        if more < waste { waste = more; best = i }
+    }
+    if waste <= 0 || out.len() >= 8 {
+        let joined = out[best].join(area)
+        out[best] = out[out.len() - 1]
+        out.truncate(out.len() - 1)
+        add_area(mut out, joined)
+        return
+    }
+    out.push(area)
+}
+
+/// Draws the part of the list that falls in `clip`.
+fn Canvas.draw(mut c: Canvas, list: List, mut fonts: Fonts, mut pictures: Pictures, clip: Area) {
+    let area = clip.meet(c.all())
+    for one in list.cmds {
+        if one.bounds().meet(area).is_empty() { continue }
+        let inside = one.clip.meet(area)
+        match one.kind {
+            .Round => c.round(inside, one.area, one.radius, one.colors[0]),
+            .Border => c.border(inside, one.area, one.radius, one.border, one.colors),
+            .Shadow => c.shadow(inside, one.area, one.radius[0], one.blur, one.colors[0]),
+            .Stroke => c.stroke(inside, one.x, one.y, one.border[0], one.border[1], one.border[2], one.colors[0]),
+            .Text => c.text(mut fonts, inside, one.x, one.y, list.words.to_str_range(one.from, one.to) ?? "", one.pen),
+            .Picture => {
+                let w = one.area.x1 - one.area.x0
+                let i = pictures.resized(list.words.to_str_range(one.from, one.to) ?? "", w.to_u32(), (one.area.y1 - one.area.y0).to_u32())
+                if i != NONE { c.picture(inside, one.area, one.radius, pictures.sized[i.to_u64()].pixels, w, (one.blur * 255.0).to_u32()) }
+            }
+        }
+    }
+}

@@ -51,7 +51,7 @@ priv const BODY: u32 = 1
 
 priv const TAGS: str = " html head body title style div span p h1 h2 h3 h4 h5 h6 a b strong i em u s small code pre kbd br hr img button input textarea select option label form fieldset legend progress ul ol li table thead tbody tfoot tr th td section article header footer main nav aside dialog "
 priv const EMPTY_TAGS: str = " br hr img input "
-priv const ATTRS: str = " id class style title hidden if each key onclick oninput onchange onsubmit tabindex shortcut autofocus type name value placeholder checked disabled readonly min max step maxlength bind selected for src alt width height href open rows cols colspan lang charset "
+priv const ATTRS: str = " id class style title hidden if each key onclick oninput onchange onsubmit onclose tabindex shortcut autofocus type name value placeholder checked disabled readonly min max step maxlength bind selected for src alt width height href open rows cols colspan lang charset "
 
 /// Whether `word` is in a list written as ` one two three `.
 priv fn listed(list: str, word: str) -> bool { word.len() > 0 && !word.contains(" ") && list.contains(" $word ") }

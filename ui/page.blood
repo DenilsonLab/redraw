@@ -1,0 +1,804 @@
+/// A page without a window: it takes the state and what the user does, and gives back events and
+/// pixels. The window and the tests are both thin layers over it.
+namespace redraw_ui
+
+/// Something the user did. For `onclick="remove({item.id})"`, `name` is "remove" and `arg` is the
+/// id. `value` is the text or state of the control, if there is one.
+pub struct Event { pub name: str, pub arg: str = "", pub value: str = "" }
+
+/// The argument as a whole number, or 0.
+pub fn Event.int(e: Event) -> i64 { std.num.parse_i64(e.arg.trim()) ?? 0 }
+
+/// Keys that do something other than write a character.
+@derive(Copy, Eq, Show)
+pub enum Key { Enter, Escape, Tab, Backspace, Delete, Left, Right, Up, Down, Home, End, PageUp, PageDown, Function { n: u32 }, Letter { c: u32 } }
+
+@derive(Copy, Eq, Show)
+pub struct Mods { pub ctrl: bool = false, pub shift: bool = false, pub alt: bool = false }
+
+/// What a control holds while it differs from the state. `seen` is the last value the state gave.
+struct Edit { key: u64, text: str, seen: str }
+
+/// An open `<select>`.
+struct Popup { key: u64, options: Vec<(str, str)>, hot: u64, area: Area, row: i64, first: u64 }
+
+/// A step of undo.
+struct Step { text: str, caret: u64 }
+
+@derive(Copy, Eq, Show)
+enum Stale { Nothing, List, Style, Dom }
+
+fn Stale.work(s: Stale) -> u64 { match s { .Nothing => 0, .List => 1, .Style => 2, .Dom => 3 } }
+
+struct Page {
+    template: Template
+    sheet: Sheet
+    doc: Doc
+    data: Data
+    l: Layout = Layout {}
+    list: List = List {}
+    canvas: Canvas
+    scale: f32
+    stale: Stale = .Dom
+    /// Draw everything, not only what changed.
+    whole_frame: bool = true
+    problems: Vec<Problem> = []
+    events: Vec<Event> = []
+    /// The state with the change of a `bind`, for the program to read.
+    bound: Option<str> = .None
+    edits: Vec<Edit> = []
+    scrolls: Vec<(u64, f32, f32)> = []
+    // Nodes change place when the state changes, so these are keys.
+    hover: u64 = 0
+    pressed: u64 = 0
+    focus: u64 = 0
+    /// Focus is only drawn on buttons when it came from the keyboard.
+    by_keyboard: bool = false
+    pointer: (i64, i64)
+    typing: Typing = Typing {}
+    undo: Vec<Step> = []
+    /// True while consecutive letters join one step of undo.
+    joined: bool = false
+    /// The value of the focused field when it got the focus, for `onchange`.
+    before: str = ""
+    grabbed: Option<(Bar, i64, i64)> = .None
+    popup: Option<Popup> = .None
+    seen: Vec<u64> = []
+    copied: Option<str> = .None
+    wants_paste: bool = false
+    idle_ms: u64 = 0
+    tip: bool = false
+}
+
+/// The size of the window is in device pixels, `scale` of them per CSS pixel.
+fn Page.new(html: str, css: str, move json: str, move fonts: Fonts, w: i64, h: i64, scale: f32) -> Page {
+    let template = Template.parse(html)
+    let sheet = Sheet.new()
+    let problems = template.problems.clone()
+    for slip in sheet.add(THEME) { problems.push(Problem { line: 0, col: 0, message: "In the theme: ${slip.message}" }) }
+    for block in template.styles {
+        for slip in sheet.add(block.css) {
+            let (line, col) = place(block.css, slip.at)
+            problems.push(Problem { line: block.line + line - 1, col: if line == 1 { block.col + col - 1 } else { col }, message: slip.message.clone() })
+        }
+    }
+    for slip in sheet.add(css) {
+        let (line, col) = place(css, slip.at)
+        problems.push(Problem { line, col, message: "In the css: ${slip.message}" })
+    }
+    let p = Page {
+        template: move template, sheet: move sheet, data: Data.parse(move json), scale, problems: move problems,
+        doc: Doc { dom: Dom { nodes: [], problems: [] }, styles: Styles {}, fonts: move fonts, pictures: Pictures {}, faces: [] },
+        canvas: Canvas.new(std.num.max(w, 1i64), std.num.max(h, 1i64)),
+        pointer: (-1, -1),
+    }
+    p.settle()
+    p
+}
+
+/// The values of `font-family` in some CSS, to load only those fonts.
+fn wanted_fonts(html: str, css: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let sheet = Sheet.new()
+    let _ = sheet.add(css)
+    for block in Template.parse(html).styles { let _ = sheet.add(block.css) }
+    for d in sheet.decls {
+        if d.name == "font-family" || d.name.starts_with("--") { out.push(d.value.clone()) }
+    }
+    out
+}
+
+/// Changes the state. The page updates on the next `frame`.
+fn Page.update(mut p: Page, move json: str) {
+    if json == p.data.json { return }
+    p.data = Data.parse(move json)
+    p.stale = .Dom
+}
+
+fn Page.resize(mut p: Page, w: i64, h: i64) {
+    if w == p.canvas.size.w && h == p.canvas.size.h { return }
+    p.canvas = Canvas.new(std.num.max(w, 1i64), std.num.max(h, 1i64))
+    p.popup = .None
+    p.whole_frame = true
+    p.touch(.Style)
+}
+
+/// Asks for at least this much work before the next frame.
+fn Page.touch(mut p: Page, s: Stale) {
+    if s.work() > p.stale.work() { p.stale = s }
+}
+
+/// Brings nodes, styles, layout and list up to date with the state and the user.
+fn Page.settle(mut p: Page) {
+    // The pointer may be over something else after a change, which can change styles again.
+    for _round: u64 in 0..3 {
+        if p.stale == .Nothing { return }
+        let was = p.stale
+        p.stale = .Nothing
+        if was == .Dom { p.rebuild() }
+        if was == .Dom || was == .Style { p.restyle(was == .Dom) }
+        p.relist()
+        let under = p.key_at(p.pointer.0, p.pointer.1)
+        if under != p.hover && p.pressed == 0 { p.hover = under; p.stale = .Style }
+    }
+    p.stale = .Nothing
+}
+
+fn Page.rebuild(mut p: Page) {
+    p.doc.dom = Dom.build(p.template, p.data)
+    for one in p.doc.dom.problems {
+        let new = p.problems.len() < 50
+        for old in p.problems { if old.line == one.line && old.col == one.col && old.message == one.message { new = false } }
+        if new { p.problems.push(one.clone()) }
+    }
+    // Edits of controls that are gone, or whose value the program changed, are over.
+    let kept: Vec<Edit> = []
+    for e in p.edits {
+        let n = p.doc.dom.by_key(e.key)
+        if n == NONE { continue }
+        let given = p.doc.dom.held(n)
+        if given == e.text || same_number(given, e.text) {
+            if given != e.text { p.doc.dom.hold(n, e.text) }
+            kept.push(Edit { key: e.key, text: e.text.clone(), seen: move given })
+        } else if given == e.seen {
+            p.doc.dom.hold(n, e.text)
+            kept.push(e.clone())
+        }
+    }
+    p.edits = move kept
+    let live: Vec<(u64, f32, f32)> = []
+    for s in p.scrolls { if p.doc.dom.by_key(s.0) != NONE { live.push(s) } }
+    p.scrolls = move live
+    p.focus_new()
+    let f = p.doc.dom.by_key(p.focus)
+    if f == NONE || p.doc.dom.node(f).disabled { p.focus = 0 } else {
+        let len = p.doc.dom.node(f).value.len()
+        p.typing.anchor = std.num.min(p.typing.anchor, len)
+        p.typing.caret = std.num.min(p.typing.caret, len)
+        // A new value may not have a character starting there.
+        if !on_edge(p.doc.dom.node(f).value, p.typing.anchor) || !on_edge(p.doc.dom.node(f).value, p.typing.caret) { p.typing.anchor = len; p.typing.caret = len }
+    }
+}
+
+priv fn on_edge(s: str, at: u64) -> bool { at >= s.len() || (s.byte(at) & 0xc0) != 0x80 }
+
+priv fn same_number(a: str, b: str) -> bool {
+    let x: Option<f64> = try std.num.parse_f64(a)
+    let y: Option<f64> = try std.num.parse_f64(b)
+    match (x, y) { (.Some(m), .Some(n)) => m == n, _ => false }
+}
+
+/// Gives the focus to `autofocus` elements, and to dialogs, when they appear.
+fn Page.focus_new(mut p: Page) {
+    let now: Vec<u64> = []
+    let target = NONE
+    for i in 0..p.doc.dom.nodes.len() {
+        let n = i.to_u32()
+        let node = p.doc.dom.node(n)
+        if node.hidden { continue }
+        let auto = p.doc.dom.attr(n, "autofocus").is_some()
+        if !auto && node.el != .Dialog { continue }
+        now.push(node.key)
+        if p.seen.contains(node.key) { continue }
+        if auto { target = n } else {
+            // Without `autofocus`, a dialog gives the focus to its first control.
+            let k = i + 1
+            while k < p.doc.dom.nodes.len() && p.doc.dom.is_in(k.to_u32(), n) {
+                if p.doc.dom.takes_focus(k.to_u32()) { target = k.to_u32(); break }
+                k += 1
+            }
+        }
+    }
+    p.seen = move now
+    if target != NONE { p.set_focus(target, true) }
+}
+
+fn Page.restyle(mut p: Page, rebuilt: bool) {
+    let before: Vec<u32> = if rebuilt { [] } else { [n.style for n in p.doc.dom.nodes] }
+    p.doc.dom.mark(p.hover, p.pressed, p.focus, p.by_keyboard)
+    let (w, h) = (p.canvas.size.w.to_f32(), p.canvas.size.h.to_f32())
+    let same_size = p.doc.styles.scene.w == w && p.doc.styles.scene.h == h
+    p.doc.styles.prepare(p.scale, w, h)
+    p.doc.styles.assign(p.sheet, mut p.doc.dom)
+    p.doc.find_faces()
+    if !rebuilt && same_size {
+        let same = true
+        for i in 0..before.len() { if before[i] != p.doc.dom.nodes[i].style { same = false; break } }
+        if same { return }
+    }
+    p.l.run(p.doc, w, h)
+}
+
+fn Page.eye(p: Page) -> Eye {
+    let eye = Eye { scroll: Vec.filled(p.doc.dom.nodes.len(), (0.0f32, 0.0f32)), typing: p.typing, w: p.canvas.size.w.to_f32(), h: p.canvas.size.h.to_f32() }
+    for s in p.scrolls {
+        let n = p.doc.dom.by_key(s.0)
+        if n != NONE { eye.scroll[n.to_u64()] = (s.1, s.2) }
+    }
+    eye.typing.node = NONE
+    let f = p.doc.dom.by_key(p.focus)
+    if f != NONE && p.doc.dom.is_typed(f) { eye.typing.node = f }
+    eye
+}
+
+fn Page.relist(mut p: Page) {
+    // Text areas scroll too, but only their text knows how tall it is.
+    for i in 0..p.doc.dom.nodes.len() {
+        if p.doc.dom.nodes[i].el != .Area { continue }
+        let k = p.doc.look(i.to_u32())
+        let e = edges(k, p.l.boxes[i].w)
+        let lines = p.doc.area_lines(k, p.doc.dom.nodes[i].value, p.l.boxes[i].w - e[1] - e[3]).len().to_f32()
+        p.l.boxes[i].inner_h = lines * p.doc.line(k).0
+    }
+    for i in 0..p.scrolls.len() {
+        let n = p.doc.dom.by_key(p.scrolls[i].0)
+        if n == NONE { continue }
+        let (mx, my) = p.l.boxes[n.to_u64()].most_scroll(p.doc.look(n))
+        p.scrolls[i].1 = std.f32.clamp(p.scrolls[i].1, 0.0, mx)
+        p.scrolls[i].2 = std.f32.clamp(p.scrolls[i].2, 0.0, my)
+    }
+    p.list = List.build(p.doc, p.l, p.eye())
+    p.list_popup()
+    p.list_tip()
+}
+
+/// Draws what changed since the last frame and returns where.
+fn Page.frame(mut p: Page) -> Vec<Area> {
+    let old = std.mem.replace(mut p.list, List {})
+    let settled = p.stale == .Nothing
+    if settled { p.list = move old; if !p.whole_frame { return [] }; old = List {} } else { p.settle() }
+    let areas: Vec<Area> = if p.whole_frame { [p.canvas.all()] } else { changes(old, p.list) }
+    p.whole_frame = false
+    for a in areas { p.canvas.draw(p.list, mut p.doc.fonts, mut p.doc.pictures, a) }
+    move areas
+}
+
+// What is where
+
+/// The front node at a place of the window, or `NONE`.
+fn Page.at(p: Page, x: i64, y: i64) -> u32 {
+    let i = p.list.hits.len()
+    while i > 0 {
+        i -= 1
+        if p.list.hits[i].1.has(x, y) { return p.list.hits[i].0 }
+    }
+    NONE
+}
+
+fn Page.key_at(p: Page, x: i64, y: i64) -> u64 {
+    if p.popup is .Some(q) && q.area.has(x, y) { return 0 }
+    let n = p.at(x, y)
+    if n == NONE { 0 } else { p.doc.dom.node(n).key }
+}
+
+/// Where a node was drawn, or an empty area.
+fn Page.area_of(p: Page, n: u32) -> Area {
+    for h in p.list.hits { if h.0 == n && !(p.doc.dom.node(n).el == .Dialog && h.1 == p.canvas.all()) { return h.1 } }
+    Area {}
+}
+
+/// The shape for the pointer, from the `cursor` of what is under it.
+fn Page.cursor(p: Page) -> Cursor {
+    if p.popup is .Some(q) && q.area.has(p.pointer.0, p.pointer.1) { return .Pointer }
+    let n = p.at(p.pointer.0, p.pointer.1)
+    if n == NONE { .Default } else { p.doc.look(n).cursor }
+}
+
+// Pointer
+
+fn Page.pointer_move(mut p: Page, x: i64, y: i64) {
+    if p.pointer.0 == x && p.pointer.1 == y { return }
+    p.pointer = (x, y)
+    p.idle_ms = 0
+    if p.tip { p.tip = false; p.touch(.List) }
+    if p.grabbed is .Some(g) { p.drag_bar(g.0, if g.0.tall { y - g.1 } else { x - g.1 }, g.2); return }
+    if p.popup is .Some(q) {
+        if q.area.has(x, y) {
+            let hot = q.first + ((y - q.area.y0) / q.row).to_u64()
+            if hot != q.hot && hot < q.options.len() { p.popup = .Some(Popup { hot, ..q.clone() }); p.touch(.List) }
+        }
+        return
+    }
+    let held = p.doc.dom.by_key(p.pressed)
+    if held != NONE {
+        if p.doc.dom.node(held).el == .Range { p.slide_to(held, x); return }
+        if p.doc.dom.is_typed(held) && p.pressed == p.focus {
+            p.typing.caret = p.place_in_text(held, x, y)
+            p.follow_caret()
+            return
+        }
+    }
+    let key = p.key_at(x, y)
+    if key != p.hover { p.hover = key; p.touch(.Style) }
+}
+
+/// The main button goes down. `clicks` is 2 for a double click and 3 for a triple one.
+fn Page.pointer_down(mut p: Page, x: i64, y: i64, clicks: u64, shift: bool) {
+    p.settle()
+    p.pointer_move(x, y)
+    p.settle()
+    p.idle_ms = 0
+    if p.popup is .Some(q) {
+        let inside = q.area.has(x, y)
+        let options = q.options.clone()
+        let hot = q.hot
+        let key = q.key
+        p.popup = .None
+        p.touch(.List)
+        let n = p.doc.dom.by_key(key)
+        if inside && n != NONE && hot < options.len() { p.choose(n, options[hot].0) }
+        return
+    }
+    for bar in p.list.bars {
+        if !bar.track.has(x, y) { continue }
+        let from = if bar.tall { bar.thumb.y0 - bar.track.y0 } else { bar.thumb.x0 - bar.track.x0 }
+        let size = if bar.tall { bar.thumb.y1 - bar.thumb.y0 } else { bar.thumb.x1 - bar.thumb.x0 }
+        // Pressing outside the thumb brings its middle there.
+        if !bar.thumb.has(x, y) { from = (if bar.tall { y - bar.track.y0 } else { x - bar.track.x0 }) - size / 2 }
+        p.grabbed = .Some((bar, if bar.tall { y } else { x }, from))
+        p.drag_bar(bar, 0, from)
+        return
+    }
+    let n = p.at(x, y)
+    if n == NONE { return }
+    p.pressed = p.doc.dom.node(n).key
+    p.touch(.Style)
+    let target = n
+    while target != NONE && !p.doc.dom.takes_focus(target) {
+        let el = p.doc.dom.node(target).el
+        if el == .Label || el == .Dialog { break }
+        target = p.doc.dom.node(target).parent
+    }
+    if target == NONE || p.doc.dom.node(target).el == .Dialog { p.set_focus(NONE, false); return }
+    if p.doc.dom.node(target).el == .Label { return }
+    if !shift || p.focus != p.doc.dom.node(target).key { p.set_focus(target, false) }
+    if p.doc.dom.is_typed(target) {
+        p.pressed = p.doc.dom.node(target).key
+        let at = p.place_in_text(target, x, y)
+        p.typing.caret = at
+        if !shift { p.typing.anchor = at }
+        let text = p.doc.dom.node(target).value.clone()
+        if clicks == 2 { p.typing.anchor = word_left(text, std.num.min(next_place(text, at), text.len())); p.typing.caret = word_end(text, at) }
+        if clicks >= 3 { p.typing.anchor = 0; p.typing.caret = text.len() }
+        p.follow_caret()
+    } else if p.doc.dom.node(target).el == .Range {
+        p.pressed = p.doc.dom.node(target).key
+        p.slide_to(target, x)
+    }
+}
+
+fn Page.pointer_up(mut p: Page, x: i64, y: i64) {
+    p.settle()
+    if p.grabbed.is_some() { p.grabbed = .None; return }
+    let held = p.doc.dom.by_key(p.pressed)
+    if p.pressed == 0 { return }
+    p.pressed = 0
+    p.touch(.Style)
+    if held == NONE { return }
+    if p.doc.dom.node(held).el == .Range { p.emit(held, "onchange"); return }
+    if p.doc.dom.is_typed(held) { return }
+    // A click is pressing and releasing on the same thing.
+    let n = p.at(x, y)
+    if n == NONE { return }
+    if n != held && p.clickable(n) != p.clickable(held) { return }
+    if p.doc.dom.node(held).el == .Dialog && n == held {
+        if !p.area_of(n).has(x, y) { p.emit(n, "onclose") }
+        return
+    }
+    let target = p.clickable(n)
+    if target != NONE { p.activate(target) }
+}
+
+/// The closest element that does something when clicked.
+fn Page.clickable(p: Page, n: u32) -> u32 {
+    let at = n
+    while at != NONE {
+        match p.doc.dom.node(at).el {
+            .Button | .Check | .Radio | .Select | .Label | .Range | .Field | .Area => return at,
+            _ => if p.doc.dom.attr(at, "onclick").is_some() { return at },
+        }
+        at = p.doc.dom.node(at).parent
+    }
+    NONE
+}
+
+fn Page.wheel(mut p: Page, x: i64, y: i64, dx: f32, dy: f32) {
+    p.settle()
+    if p.popup is .Some(q) {
+        let shown = ((q.area.y1 - q.area.y0) / q.row).to_u64()
+        let last = q.options.len() - std.num.min(shown, q.options.len())
+        let first = if dy > 0.0 { std.num.min(q.first + 1, last) } else { q.first - std.num.min(q.first, 1u64) }
+        p.popup = .Some(Popup { first, ..q.clone() })
+        p.touch(.List)
+        return
+    }
+    let n = p.at(x, y)
+    while n != NONE {
+        if p.scroll_by(n, dx, dy) { return }
+        n = p.doc.dom.node(n).parent
+    }
+}
+
+fn Page.scroll_of(p: Page, n: u32) -> (f32, f32) {
+    let key = p.doc.dom.node(n).key
+    for s in p.scrolls { if s.0 == key { return (s.1, s.2) } }
+    (0.0, 0.0)
+}
+
+fn Page.set_scroll(mut p: Page, n: u32, x: f32, y: f32) {
+    let key = p.doc.dom.node(n).key
+    p.touch(.List)
+    for i in 0..p.scrolls.len() { if p.scrolls[i].0 == key { p.scrolls[i] = (key, x, y); return } }
+    p.scrolls.push((key, x, y))
+}
+
+/// Scrolls a box if it can. False if it has nothing left in that direction.
+fn Page.scroll_by(mut p: Page, n: u32, dx: f32, dy: f32) -> bool {
+    let k = p.doc.look(n)
+    let area = p.doc.dom.node(n).el == .Area
+    let (mx, my) = p.l.boxes[n.to_u64()].most_scroll(k)
+    if k.overflow_x != .Scroll && n != 0 { mx = 0.0 }
+    if k.overflow_y != .Scroll && n != 0 && !area { my = 0.0 }
+    let (x, y) = p.scroll_of(n)
+    let nx = std.f32.clamp(x + dx, 0.0, mx)
+    let ny = std.f32.clamp(y + dy, 0.0, my)
+    if std.f32.abs(nx - x) < 0.5 && std.f32.abs(ny - y) < 0.5 { return false }
+    p.set_scroll(n, nx, ny)
+    true
+}
+
+fn Page.drag_bar(mut p: Page, bar: Bar, moved: i64, from: i64) {
+    let track = if bar.tall { bar.track.y1 - bar.track.y0 } else { bar.track.x1 - bar.track.x0 }
+    let size = if bar.tall { bar.thumb.y1 - bar.thumb.y0 } else { bar.thumb.x1 - bar.thumb.x0 }
+    if bar.node.to_u64() >= p.doc.dom.nodes.len() || track <= size { return }
+    let part = std.f32.clamp((from + moved).to_f32() / (track - size).to_f32(), 0.0, 1.0)
+    let (mx, my) = p.l.boxes[bar.node.to_u64()].most_scroll(p.doc.look(bar.node))
+    let (x, y) = p.scroll_of(bar.node)
+    if bar.tall { p.set_scroll(bar.node, x, part * my) } else { p.set_scroll(bar.node, part * mx, y) }
+}
+
+/// Scrolls whatever contains a node until it is in view.
+fn Page.reveal(mut p: Page, n: u32) {
+    let (x, y) = p.l.origin(p.doc, n)
+    let b = p.l.boxes[n.to_u64()]
+    let up = p.doc.dom.node(n).parent
+    while up != NONE {
+        let k = p.doc.look(up)
+        if k.overflow_y == .Scroll || up == 0 {
+            let (sx, sy) = p.scroll_of(up)
+            let (_ox, oy) = p.l.origin(p.doc, up)
+            let top = y - oy - 8.0
+            let bottom = y - oy + b.h + 8.0
+            let tall = p.l.boxes[up.to_u64()].h
+            let new = if top < sy { top } else if bottom > sy + tall { std.num.min(bottom - tall, top) } else { sy }
+            if new != sy { p.set_scroll(up, sx, std.num.max(new, 0.0f32)) }
+            y -= new - sy
+        }
+        if k.position == .Fixed { return }
+        up = p.doc.dom.node(up).parent
+    }
+    let _ = x
+}
+
+// Doing things
+
+/// Reports an event if the node has this attribute: `onclick="remove(3)"` is "remove" with "3".
+fn Page.emit(mut p: Page, n: u32, attr: str) -> bool {
+    let .Some(raw) = p.doc.dom.attr(n, attr) else { return false }
+    let call = raw.trim()
+    if call.len() == 0 { return false }
+    let open = call.find("(") ?? call.len()
+    let arg = if open < call.len() && call.ends_with(")") { call[open + 1..call.len() - 1].trim() } else { "" }
+    if arg.len() >= 2 && ((arg.starts_with("'") && arg.ends_with("'")) || (arg.starts_with("\"") && arg.ends_with("\""))) { arg = arg[1..arg.len() - 1].clone() }
+    p.events.push(Event { name: call[0..open].trim(), arg: move arg, value: p.doc.dom.held(n) })
+    true
+}
+
+/// What a click, Enter or a shortcut do to an element.
+fn Page.activate(mut p: Page, n: u32) {
+    let node = p.doc.dom.node(n)
+    if node.disabled { return }
+    match node.el {
+        .Label => {
+            let target = p.doc.dom.labeled(n)
+            if target == NONE { let _ = p.emit(n, "onclick"); return }
+            p.set_focus(target, false)
+            if !p.doc.dom.is_typed(target) { p.activate(target) }
+        }
+        .Check => p.change(n, if node.checked { "false" } else { "true" }, true),
+        .Radio => if !node.checked { p.change(n, "true", true) },
+        .Select => p.open_popup(n),
+        .Button => {
+            let sent = p.emit(n, "onclick")
+            let kind = p.doc.dom.attr(n, "type") ?? "submit"
+            let form = p.doc.dom.closest(n, .Form)
+            if form != NONE && kind == "submit" && !sent { let _ = p.emit(form, "onsubmit") }
+        }
+        .Field | .Area | .Range => {}
+        _ => { let _ = p.emit(n, "onclick") }
+    }
+}
+
+/// Changes the value of a control and reports it. `done` also reports `onchange`.
+fn Page.change(mut p: Page, n: u32, value: str, done: bool) {
+    let was = p.doc.dom.held(n)
+    let key = p.doc.dom.node(n).key
+    if p.doc.dom.node(n).el == .Radio { p.clear_radios(n) }
+    p.doc.dom.hold(n, value)
+    let known = false
+    for i in 0..p.edits.len() { if p.edits[i].key == key { p.edits[i].text = value.clone(); known = true } }
+    if !known { p.edits.push(Edit { key, text: value.clone(), seen: move was }) }
+    let _ = p.emit(n, "oninput")
+    if done { let _ = p.emit(n, "onchange") }
+    let _ = p.emit_check(n)
+    p.touch(.Style)
+    let v = p.doc.dom.node(n).bind
+    if v == NONE { return }
+    // A radio writes its own value, not whether it's on.
+    let text = if p.doc.dom.node(n).el == .Radio { p.doc.dom.node(n).value.clone() } else { value.clone() }
+    if p.data.replace(v, text) is .Some(json) {
+        p.bound = .Some(json.clone())
+        p.data = Data.parse(move json)
+        p.touch(.Dom)
+    }
+}
+
+/// `onclick` also works on check boxes and radios, after they change.
+priv fn Page.emit_check(mut p: Page, n: u32) -> bool {
+    match p.doc.dom.node(n).el { .Check | .Radio => p.emit(n, "onclick"), _ => false }
+}
+
+/// Turns off the other radios with the same name or the same `bind`.
+fn Page.clear_radios(mut p: Page, n: u32) {
+    let name = p.doc.dom.attr(n, "name") ?? ""
+    let bind = p.doc.dom.node(n).bind
+    for i in 0..p.doc.dom.nodes.len() {
+        let one = i.to_u32()
+        if one == n || p.doc.dom.nodes[i].el != .Radio || !p.doc.dom.nodes[i].checked { continue }
+        if (bind == NONE && (p.doc.dom.attr(one, "name") ?? "") != name) || p.doc.dom.nodes[i].bind != bind { continue }
+        p.doc.dom.nodes[i].checked = false
+        let key = p.doc.dom.nodes[i].key
+        let known = false
+        for e in 0..p.edits.len() { if p.edits[e].key == key { p.edits[e].text = "false"; known = true } }
+        if !known { p.edits.push(Edit { key, text: "false", seen: "true" }) }
+    }
+}
+
+fn Page.choose(mut p: Page, n: u32, value: str) {
+    if p.doc.dom.node(n).value != value { p.change(n, value, true) }
+}
+
+fn Page.slide_to(mut p: Page, n: u32, x: i64) {
+    if p.doc.dom.node(n).disabled { return }
+    let k = p.doc.look(n)
+    let b = p.l.boxes[n.to_u64()]
+    let e = edges(k, b.w)
+    let r = k.size * 0.55
+    let area = p.area_of(n)
+    let part = (x.to_f32() - area.x0.to_f32() - e[3] - r) / std.num.max(b.w - e[1] - e[3] - r * 2.0, 1.0f32)
+    let low = p.doc.dom.number(n, "min", 0.0)
+    let high = p.doc.dom.number(n, "max", 100.0)
+    p.set_range(n, low + std.f32.clamp(part, 0.0, 1.0).to_f64() * (high - low), false)
+}
+
+fn Page.set_range(mut p: Page, n: u32, v: f64, done: bool) {
+    let low = p.doc.dom.number(n, "min", 0.0)
+    let high = std.num.max(p.doc.dom.number(n, "max", 100.0), low)
+    let step = p.doc.dom.number(n, "step", 1.0)
+    let at = v
+    if step > 0.0 { at = low + std.f64.round((v - low) / step) * step }
+    // Steps such as 0.1 leave a trail of decimals.
+    at = std.f64.round(std.f64.clamp(at, low, high) * 1000000.0) / 1000000.0
+    let text = number_text(at)
+    if text != p.doc.dom.node(n).value { p.change(n, text, done) }
+}
+
+priv fn number_text(v: f64) -> str {
+    if v == std.f64.round(v) && std.f64.abs(v) < 1000000000000000.0 { return "${v.to_i64()}" }
+    "$v"
+}
+
+// Focus
+
+fn Page.set_focus(mut p: Page, n: u32, by_keyboard: bool) {
+    let key = if n == NONE { 0 } else { p.doc.dom.node(n).key }
+    if p.by_keyboard != by_keyboard { p.by_keyboard = by_keyboard; p.touch(.Style) }
+    if key == p.focus { return }
+    p.leave_field()
+    p.focus = key
+    p.touch(.Style)
+    p.undo.clear()
+    p.joined = false
+    p.typing = Typing {}
+    if n == NONE { return }
+    p.before = p.doc.dom.held(n)
+    let len = p.doc.dom.node(n).value.len()
+    // Coming with Tab selects the text, ready to replace.
+    p.typing.anchor = if by_keyboard && p.doc.dom.node(n).el == .Field { 0 } else { len }
+    p.typing.caret = len
+}
+
+/// Reports `onchange` if the text changed since the field got the focus.
+fn Page.leave_field(mut p: Page) {
+    let n = p.doc.dom.by_key(p.focus)
+    if n == NONE || !p.doc.dom.is_typed(n) { return }
+    let now = p.doc.dom.held(n)
+    if now != p.before { let _ = p.emit(n, "onchange"); p.before = move now }
+}
+
+/// Moves the focus to the next or previous control. An open dialog keeps it inside.
+fn Page.tab(mut p: Page, back: bool) {
+    let inside: u32 = 0
+    for i in 0..p.doc.dom.nodes.len() { if p.doc.dom.nodes[i].el == .Dialog && p.is_shown(i.to_u32()) { inside = i.to_u32() } }
+    let order: Vec<u32> = []
+    let at: u64 = 0
+    let found = false
+    for i in 0..p.doc.dom.nodes.len() {
+        let n = i.to_u32()
+        if !p.doc.dom.takes_focus(n) || !p.doc.dom.is_in(n, inside) || !p.is_shown(n) { continue }
+        // Of a group of radios, only the chosen one.
+        if p.doc.dom.nodes[i].el == .Radio && !p.doc.dom.nodes[i].checked && p.doc.dom.nodes[i].key != p.focus && p.has_checked(n) { continue }
+        if p.doc.dom.nodes[i].key == p.focus { at = order.len(); found = true }
+        order.push(n)
+    }
+    if order.len() == 0 { return }
+    let next = if !found { if back { order.len() - 1 } else { 0 } } else if back { (at + order.len() - 1) % order.len() } else { (at + 1) % order.len() }
+    p.set_focus(order[next], true)
+    p.reveal(order[next])
+}
+
+fn Page.has_checked(p: Page, n: u32) -> bool {
+    let name = p.doc.dom.attr(n, "name") ?? ""
+    for i in 0..p.doc.dom.nodes.len() {
+        let one = p.doc.dom.node(i.to_u32())
+        if one.el == .Radio && one.checked && one.bind == p.doc.dom.node(n).bind && (p.doc.dom.attr(i.to_u32(), "name") ?? "") == name { return true }
+    }
+    false
+}
+
+/// False if the node or anything that contains it has `display: none`.
+fn Page.is_shown(p: Page, n: u32) -> bool {
+    let at = n
+    while at != NONE {
+        if p.doc.look(at).display == .None || !p.doc.look(at).visible { return false }
+        at = p.doc.dom.node(at).parent
+    }
+    true
+}
+
+// Lists that open and tips
+
+fn Page.open_popup(mut p: Page, n: u32) {
+    if p.stale != .Nothing { p.settle() }
+    let area = p.area_of(n)
+    let options: Vec<(str, str)> = []
+    let hot: u64 = 0
+    for o in p.doc.dom.options(n) {
+        if p.doc.dom.node(o).checked { hot = options.len() }
+        options.push((p.doc.dom.node(o).value.clone(), p.doc.dom.inner_text(o).trim()))
+    }
+    if options.len() == 0 || area.is_empty() { return }
+    let k = p.doc.look(n)
+    let row = whole(p.doc.line(k).0 * 1.35)
+    let h = p.canvas.size.h
+    let below = h - area.y1 - 6
+    let above = area.y0 - 6
+    let want = row * options.len().to_i64()
+    let up = below < want && above > below
+    let shown = std.num.max(std.num.min(options.len().to_i64(), std.num.min((if up { above } else { below }) / row, 12i64)), 1i64)
+    let y0 = if up { area.y0 - 4 - shown * row } else { area.y1 + 4 }
+    let first = if hot >= shown.to_u64() { hot + 1 - shown.to_u64() } else { 0 }
+    p.popup = .Some(Popup { key: p.doc.dom.node(n).key, options: move options, hot, row, first, area: Area { x0: area.x0, x1: area.x1, y0, y1: y0 + shown * row } })
+    p.touch(.List)
+}
+
+fn Page.list_popup(mut p: Page) {
+    let .Some(q) = p.popup.clone() else { return }
+    let n = p.doc.dom.by_key(q.key)
+    if n == NONE { p.popup = .None; return }
+    let k = p.doc.look(n).clone()
+    let all = p.canvas.all()
+    let box = Area { x0: q.area.x0, x1: q.area.x1, y0: q.area.y0 - 4, y1: q.area.y1 + 4 }
+    let back = if (k.background >> 24) == 255 { k.background } else { 0xffffffff }
+    let shade = Look { background: back, border: [1.0, 1.0, 1.0, 1.0], border_color: k.border_color, radius: k.radius, shadow_color: redraw.rgba(0, 0, 0, 60), shadow_y: 4.0 * p.scale, shadow_blur: 14.0 * p.scale }
+    if (shade.border_color[0] >> 24) == 0 { let c = (k.color & 0xffffff) | (60 << 24); shade.border_color = [c, c, c, c] }
+    p.list.shell(shade, box, all, 1.0)
+    let (line, up) = p.doc.line(k)
+    let pen = Pen { face: p.doc.face(k), size: k.size, letter: k.letter, color: k.color }
+    let shown = ((q.area.y1 - q.area.y0) / q.row).to_u64()
+    for i in q.first..std.num.min(q.first + shown, q.options.len()) {
+        let y = q.area.y0 + (i - q.first).to_i64() * q.row
+        let r = 4.0 * p.scale
+        if i == q.hot { p.list.round(all, Area { x0: box.x0 + 4, x1: box.x1 - 4, y0: y, y1: y + q.row }, [r, r, r, r], (k.accent & 0xffffff) | (45 << 24)) }
+        let x = box.x0.to_f32() + 10.0 * p.scale
+        p.list.text(box, x, y.to_f32() + (q.row.to_f32() - line) / 2.0 + up, (box.x1 - box.x0).to_f32(), q.options[i].1, pen)
+    }
+}
+
+/// Shows the `title` of what is under the pointer once it has been still for a moment.
+fn Page.list_tip(mut p: Page) {
+    if !p.tip { return }
+    let text = p.tip_text()
+    if text.len() == 0 { return }
+    let k = p.doc.look(0)
+    let size = 12.0 * p.scale
+    let face = p.doc.face(k)
+    let w = whole(p.doc.fonts.text_width(face, text, size, 0.0)) + whole(16.0 * p.scale)
+    let h = whole(24.0 * p.scale)
+    let all = p.canvas.all()
+    let x = std.num.max(std.num.min(p.pointer.0 + 10, all.x1 - w - 4), 2i64)
+    let y = if p.pointer.1 + 20 + h > all.y1 { p.pointer.1 - h - 6 } else { p.pointer.1 + 20 }
+    let area = Area { x0: x, y0: y, x1: x + w, y1: y + h }
+    let r = 5.0 * p.scale
+    p.list.round(all, area, [r, r, r, r], redraw.rgba(24, 28, 36, 240))
+    p.list.text(area, x.to_f32() + 8.0 * p.scale, y.to_f32() + 16.0 * p.scale, w.to_f32(), text, Pen { face, size, color: 0xffffffff })
+}
+
+fn Page.tip_text(p: Page) -> str {
+    let n = p.doc.dom.by_key(p.hover)
+    while n != NONE {
+        let t = p.doc.dom.attr(n, "title") ?? ""
+        if t.len() > 0 { return t }
+        n = p.doc.dom.node(n).parent
+    }
+    ""
+}
+
+/// Time goes by: the caret blinks and tips appear. Returns how long until something else happens.
+fn Page.tick(mut p: Page, ms: u64) -> Option<u64> {
+    let before = p.idle_ms
+    p.idle_ms += ms
+    let next: Option<u64> = .None
+    let f = p.doc.dom.by_key(p.focus)
+    if f != NONE && p.doc.dom.is_typed(f) {
+        let blink = (p.idle_ms / 530) % 2 == 0
+        if blink != p.typing.blink { p.typing.blink = blink; p.touch(.List) }
+        next = .Some(530 - p.idle_ms % 530)
+    }
+    if !p.tip && p.pressed == 0 && p.popup.is_none() && p.tip_text().len() > 0 {
+        if before < 600 && p.idle_ms >= 600 { p.tip = true; p.touch(.List) } else if p.idle_ms < 600 { next = .Some(std.num.min(next ?? 600, 600 - p.idle_ms)) }
+    }
+    next
+}
+
+/// Reads the pictures that the page mentions and doesn't have yet. Paths are relative to where the
+/// program runs.
+fn Page.load_pictures(mut p: Page) needs { std.sys.Fs } {
+    p.settle()
+    for i in 0..p.doc.dom.nodes.len() {
+        if p.doc.dom.nodes[i].el != .Image { continue }
+        let src = p.doc.dom.attr(i.to_u32(), "src") ?? ""
+        if src.len() == 0 || p.doc.pictures.find(src) != NONE { continue }
+        let data: Option<Vec<u8>> = try std.sys.Fs.read(src)
+        let message = "can't open the file"
+        let picture = Picture { w: 0, h: 0, pixels: [] }
+        if data is .Some(bytes) {
+            match read_png(bytes) { .Ok(ok) => { picture = move ok; message = "" }, .Err(e) => message = move e }
+        }
+        if message.len() > 0 { p.problems.push(Problem { line: p.doc.dom.nodes[i].line, col: p.doc.dom.nodes[i].col, message: "Image \"$src\": $message." }) }
+        picture.name = move src
+        // A picture that failed stays, empty, so it isn't tried on every frame.
+        p.doc.pictures.list.push(move picture)
+        p.touch(.Dom)
+    }
+}

@@ -1,0 +1,46 @@
+/// The loop between a page and the state of a program.
+namespace redraw_ui
+
+/// How the window starts. Sizes are in CSS pixels.
+pub struct Window {
+    pub title: str = "App"
+    pub w: i64 = 800
+    pub h: i64 = 600
+    /// Extra CSS, after the `<style>` blocks of the page.
+    pub css: str = ""
+    /// Sends the event "tick" every so many milliseconds. 0 never does.
+    pub tick_ms: u64 = 0
+}
+
+/// What a program can ask of its window while it handles an event.
+pub struct Ctl { closing: bool = false, new_title: Option<str> = .None, focus_id: str = "", copied: Option<str> = .None }
+
+/// Closes the window.
+pub fn Ctl.quit(mut c: Ctl) { c.closing = true }
+
+/// Changes the title of the window.
+pub fn Ctl.title(mut c: Ctl, title: str) { c.new_title = .Some(title.clone()) }
+
+/// Gives the focus to the element with this id.
+pub fn Ctl.focus(mut c: Ctl, id: str) { c.focus_id = id.clone() }
+
+/// Puts some text in the clipboard.
+pub fn Ctl.copy_text(mut c: Ctl, text: str) { c.copied = .Some(text.clone()) }
+
+/// Hands the pending events to the program and shows its new state.
+fn pump<S: std.Json + std.Storable>(mut p: Page, mut state: S, mut ctl: Ctl, on: (mut S, move Event, mut Ctl) -> ()) {
+    // An event may come with the change of a `bind`, which the program must see first.
+    if std.mem.replace(mut p.bound, .None) is .Some(json) {
+        let next: Option<S> = try std.json.decode<S>(json)
+        if next is .Some(s) { state = move s }
+        p.data.json = ""
+    } else if p.events.len() == 0 { return }
+    let events = std.mem.replace(mut p.events, [])
+    for e in move events { on(mut state, move e, mut ctl) }
+    p.update(std.json.encode(state))
+    if ctl.focus_id.len() > 0 {
+        p.settle()
+        for i in 0..p.doc.dom.nodes.len() { if p.doc.dom.nodes[i].id == ctl.focus_id { p.set_focus(i.to_u32(), true); break } }
+        ctl.focus_id = ""
+    }
+}
