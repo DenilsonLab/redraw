@@ -10,20 +10,16 @@ Use it directly for a game or other drawing in Blood. For windows with buttons a
 
 A canvas is a `[u32]` slice with one number per pixel, plus a `Size`. You own the memory; Redraw only writes to it and allocates nothing.
 
-1. Copy the `redraw/` folder into your project and list it in `workspace.blood`:
-
-   ```blood
-   Workspace { members: ["redraw", "hello"] }
-   ```
-
-2. Declare it in your package, `hello/package.blood`:
+1. Declare it in your package, `hello/package.blood`:
 
    ```blood
    Package {
        name: "hello"
-       deps: [Dep { name: "redraw", caps: [] }]
+       deps: [Dep { name: "redraw", source: .Git { url: "https://github.com/DenilsonLab/redraw.git", tag: "v0.5.0", path: "redraw" }, caps: [] }]
    }
    ```
+
+2. Run `blood pkg lock` in that folder, to download it.
 
 3. Draw, in `hello/hello.blood`:
 

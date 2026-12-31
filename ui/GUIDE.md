@@ -13,7 +13,12 @@ Package {
     name: "hello"
     version: "0.1.0"
     entry: "hello.main"
-    deps: [Dep { name: "redraw_ui", caps: [.Fs, .Net, .Env, .Clock, .Stdio], allow_ffi: true }]
+    deps: [Dep {
+        name: "redraw_ui"
+        source: .Git { url: "https://github.com/DenilsonLab/redraw.git", tag: "v0.5.0", path: "ui" }
+        caps: [.Fs, .Net, .Env, .Clock, .Stdio]
+        allow_ffi: true
+    }]
     caps: [.Fs, .Net, .Env, .Clock, .Stdio]
 }
 ```
@@ -76,7 +81,7 @@ test "adding and removing" {
 }
 ```
 
-`workspace.blood` lists the packages: `Workspace { members: ["redraw", "ui", "hello"] }`. Run with `blood run hello.main` and test with `blood test hello`.
+In the folder `hello`, run `blood pkg lock` once to download Redraw UI. Then `blood run hello.main` opens the program and `blood test` tests it. A program inside the repository of Redraw, such as those in `examples/desktop`, leaves `source` out and is listed in `workspace.blood`.
 
 ## How it works
 

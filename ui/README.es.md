@@ -34,7 +34,13 @@ El struct es el estado, la página lo muestra y `on` lo cambia. No hay más que 
 
 ## Instala
 
-Copia las carpetas `redraw/` y `ui/` en tu proyecto, ponlas en `workspace.blood` y declara `redraw_ui` en tu paquete. [GUIDE.md](GUIDE.md) tiene los archivos exactos.
+En la carpeta de tu paquete:
+
+```sh
+blood pkg add github:denilsonlab/redraw@v0.5.0 --path ui --name redraw_ui --allow-ffi --caps Fs,Net,Env,Clock,Stdio
+```
+
+No hay que copiar nada: Blood la descarga junto con el motor, y `package.lock` guarda la versión exacta. [GUIDE.md](GUIDE.md) empieza con un programa completo.
 
 ## Documentación
 

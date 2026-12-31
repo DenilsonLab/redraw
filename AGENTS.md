@@ -28,5 +28,6 @@ Redraw is one 2D engine in Blood (`redraw/`) and two libraries on top: Redraw UI
 
 - No external dependencies, and no C code.
 - Run all Blood tests with `blood test`, and those of JavaScript with `npm test` in `js/`. `sh build.sh` runs both and builds what the web uses; run it after changing `redraw/`, `js/bridge/` or a game. Tests check the examples of `ui/GUIDE.md` and `ui/COMPONENTS.md`, so change those pages together with the code.
+- A version is a tag of the whole repository, such as `v0.5.0`. For a new one, change `version` in `redraw/` and `ui/`, and the tag in `ui/GUIDE.md` and the READMEs of both.
 - Published addresses must keep working: `web/`, `js/redraw.js`, `js/examples/` and `docs/*.png`.
 - Code, comments and messages are in English. The READMEs are also in Spanish: change both.

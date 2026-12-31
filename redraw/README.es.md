@@ -10,20 +10,16 @@ Dibuja en 2D con la CPU: figuras, imágenes, texto y luz, escritos en una memori
 
 Un lienzo es un slice `[u32]` con un número por píxel, más un `Size`. La memoria es tuya: Redraw solo escribe en ella y no reserva nada.
 
-1. Copia la carpeta `redraw/` en tu proyecto y agrégala en `workspace.blood`:
-
-   ```blood
-   Workspace { members: ["redraw", "hello"] }
-   ```
-
-2. Declárala en tu paquete, `hello/package.blood`:
+1. Declárala en tu paquete, `hello/package.blood`:
 
    ```blood
    Package {
        name: "hello"
-       deps: [Dep { name: "redraw", caps: [] }]
+       deps: [Dep { name: "redraw", source: .Git { url: "https://github.com/DenilsonLab/redraw.git", tag: "v0.5.0", path: "redraw" }, caps: [] }]
    }
    ```
+
+2. Ejecuta `blood pkg lock` en esa carpeta para descargarla.
 
 3. Dibuja, en `hello/hello.blood`:
 
