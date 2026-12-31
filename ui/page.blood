@@ -58,6 +58,8 @@ struct Page {
     hover: u64 = 0
     pressed: u64 = 0
     focus: u64 = 0
+    /// What had the focus before a dialog took it, to give it back.
+    back: u64 = 0
     /// Focus is only drawn on buttons when it came from the keyboard.
     by_keyboard: bool = false
     pointer: (i64, i64)
@@ -179,7 +181,11 @@ fn Page.rebuild(mut p: Page) {
     p.scrolls = move live
     p.focus_new()
     let f = p.doc.dom.by_key(p.focus)
-    if f == NONE || p.doc.dom.node(f).disabled { p.focus = 0 } else {
+    if f == NONE || p.doc.dom.node(f).disabled {
+        p.focus = 0
+        let b = p.doc.dom.by_key(p.back)
+        if p.back != 0 && b != NONE && p.doc.dom.takes_focus(b) { p.back = 0; p.set_focus(b, p.by_keyboard) }
+    } else {
         let len = p.doc.dom.node(f).value.len()
         p.typing.anchor = std.num.min(p.typing.anchor, len)
         p.typing.caret = std.num.min(p.typing.caret, len)
@@ -218,7 +224,9 @@ fn Page.focus_new(mut p: Page) {
         }
     }
     p.seen = move now
-    if target != NONE { p.set_focus(target, true) }
+    if target == NONE { return }
+    if p.focus != 0 && p.doc.dom.by_key(p.focus) != target { p.back = p.focus }
+    p.set_focus(target, true)
 }
 
 fn Page.restyle(mut p: Page, rebuilt: bool) {

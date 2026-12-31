@@ -1,0 +1,166 @@
+/// A text editor: opens and saves files, and asks before losing changes.
+namespace notes
+
+@derive(std.Json)
+struct App {
+    text: str = ""
+    /// The file being edited, or "" if it was never saved.
+    path: str = ""
+    name: str = "Untitled"
+    /// The text as it is in the file.
+    saved: str = ""
+    changed: bool = false
+    lines: i64 = 1
+    error: str = ""
+    asking: bool = false
+    /// What to do once the changes are saved or thrown away: "new", "open" or "quit".
+    next: str = ""
+}
+
+const KINDS: str = "txt md"
+
+const PAGE: str = r#"
+<style>
+  body { height: 100vh; margin: 0; display: flex; flex-direction: column; }
+  header, footer { display: flex; align-items: center; gap: 8px; padding: 10px 14px; background: var(--surface); }
+  header { border-bottom: 1px solid var(--line); }
+  footer { border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+  h1 { flex: 1; min-width: 0; margin: 0; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  textarea { flex: 1; min-height: 0; padding: 14px; border: none; border-radius: 0; font-size: 15px; line-height: 1.5; }
+  .path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .error { padding: 8px 14px; background: var(--danger); color: white; }
+  .answers { display: flex; justify-content: flex-end; gap: 8px; }
+</style>
+
+<header>
+  <h1>{name}<span if="changed"> (not saved)</span></h1>
+  <button id="new" onclick="new" shortcut="ctrl+n">New</button>
+  <button id="open" onclick="open" shortcut="ctrl+o">Open</button>
+  <button id="save-as" onclick="save_as" shortcut="ctrl+shift+s">Save as</button>
+  <button id="save" class="primary" onclick="save" shortcut="ctrl+s">Save</button>
+</header>
+<div class="error" if="error">{error}</div>
+<textarea id="text" bind="text" placeholder="Write something, or open a file." autofocus></textarea>
+<footer><span class="path">{path}</span><span>Lines: {lines}</span></footer>
+
+<dialog if="asking" onclose="cancel">
+  <h3>Save the changes in {name}?</h3>
+  <p>They will be lost if you don't.</p>
+  <div class="answers">
+    <button onclick="cancel">Cancel</button>
+    <button id="discard" class="danger" onclick="discard">Don't save</button>
+    <button id="yes" class="primary" onclick="save" autofocus>Save</button>
+  </div>
+</dialog>
+"#
+
+fn on(mut a: App, move e: redraw_ui.Event, mut c: redraw_ui.Ctl) needs { std.sys.Fs } {
+    match e.name {
+        "new" | "open" => a.leave(e.name, mut c),
+        "closing" => if a.changed { c.stay(); a.leave("quit", mut c) },
+        "save" => {
+            // Only the question of the dialog goes on with something else after saving.
+            if !a.asking { a.next = "" }
+            a.asking = false
+            if a.path == "" { a.ask_where(mut c) } else { a.write(a.path.clone(), a.name.clone(), mut c) }
+        }
+        "save_as" => { a.next = ""; a.ask_where(mut c) }
+        // The answers to `open_file` and `save_file`.
+        "opened" => a.read(e.value, e.arg, mut c),
+        "save_to" => a.write(e.value.clone(), e.arg.clone(), mut c),
+        "discard" => { a.asking = false; a.go_on(mut c) }
+        "cancel" => { a.asking = false; a.next = "" }
+        _ => {}
+    }
+    a.changed = a.text != a.saved
+    a.lines = a.text.split("\n").len().to_i64()
+}
+
+/// Does something that closes the current text, asking first if it has changes.
+fn App.leave(mut a: App, next: str, mut c: redraw_ui.Ctl) {
+    a.next = next.clone()
+    if a.changed { a.asking = true } else { a.go_on(mut c) }
+}
+
+fn App.go_on(mut a: App, mut c: redraw_ui.Ctl) {
+    let next = a.next.clone()
+    a.next = ""
+    match next {
+        "new" => { a.text = ""; a.path = ""; a.name = "Untitled"; a.error = ""; a.saved = "" }
+        "open" => c.open_file("opened", KINDS),
+        "quit" => { a.saved = a.text.clone(); a.changed = false; c.quit() }
+        _ => {}
+    }
+}
+
+fn App.ask_where(a: App, mut c: redraw_ui.Ctl) {
+    c.save_file("save_to", if a.path == "" { "notes.txt" } else { a.name.clone() }, KINDS)
+}
+
+fn App.read(mut a: App, path: str, name: str, mut c: redraw_ui.Ctl) needs { std.sys.Fs } {
+    let found: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(text) = found else { a.error = "Can't read $name. Is it a text file?"; return }
+    a.text = text.replace("\r\n", "\n")
+    a.saved = a.text.clone()
+    a.keep(path, name, mut c)
+}
+
+fn App.write(mut a: App, path: str, name: str, mut c: redraw_ui.Ctl) needs { std.sys.Fs } {
+    let ok = try { std.sys.Fs.write(path, std.bytes.of_str(a.text))?; true } catch { _ => false }
+    if !ok { a.error = "Can't write $name."; a.next = ""; return }
+    a.saved = a.text.clone()
+    a.keep(path, name, mut c)
+    a.go_on(mut c)
+}
+
+fn App.keep(mut a: App, path: str, name: str, mut c: redraw_ui.Ctl) {
+    a.path = path.clone()
+    a.name = name.clone()
+    a.error = ""
+    c.title("$name - Notes")
+    c.focus("text")
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, redraw_ui.Desktop } {
+        redraw_ui.run(redraw_ui.Window { title: "Notes", w: 680, h: 480 }, PAGE, App {}, on)
+    }
+}
+
+test "a file is opened, changed and saved" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/a.txt", std.bytes.of_str("one\r\ntwo"))?
+        let t = redraw_ui.Tester.new(PAGE, App {})
+        assert t.problems() == ""
+        t.click("#open", on)
+        t.pick_file("/a.txt", on)
+        assert t.value("#text") == "one\ntwo" && t.text("h1") == "a.txt"
+        t.type_in("#text", "three", on)
+        assert t.text("h1") == "a.txt (not saved)"
+        t.press("ctrl+s", on)
+        assert std.sys.Fs.read_text("/a.txt")? == "three" && t.text("h1") == "a.txt"
+        t.click("#open", on)
+        t.pick_file("/missing.txt", on)
+        assert t.text(".error") == "Can't read missing.txt. Is it a text file?" && t.value("#text") == "three"
+    }
+}
+
+test "changes aren't lost without asking" {
+    provide { std.sys.MemFs } {
+        let t = redraw_ui.Tester.new(PAGE, App {})
+        t.type_in("#text", "mine", on)
+        t.send("closing", on)
+        assert t.text("h3") == "Save the changes in Untitled?"
+        t.press("escape", on)
+        assert !t.is_visible("dialog") && t.value("#text") == "mine"
+        // A text without a file asks where to save it, and then goes on with what was asked.
+        t.press("ctrl+n", on)
+        t.click("#yes", on)
+        t.pick_file("/b.md", on)
+        assert std.sys.Fs.read_text("/b.md")? == "mine" && t.value("#text") == "" && t.text("h1") == "Untitled"
+        t.type_in("#text", "other", on)
+        t.press("ctrl+o", on)
+        t.click("#discard", on)
+        assert t.asks_file()
+    }
+}

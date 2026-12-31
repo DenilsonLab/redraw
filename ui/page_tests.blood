@@ -81,6 +81,17 @@ test "check boxes, radios, lists and ranges change the state" {
     assert t.state.level == 30
 }
 
+test "closing a dialog gives the focus back" {
+    let t = Tester.new(r#"<input id="a" bind="name"><button id="b" onclick="ask" shortcut="ctrl+d">x</button><dialog if="asking" onclose="ask"><button id="yes" onclick="ask">Yes</button></dialog>"#, Demo {})
+    t.click("#a", on)
+    t.press("ctrl+d", on)
+    t.press("enter", on)
+    assert !t.state.asking
+    t.page.text("!")
+    pump(mut t.page, mut t.state, mut t.ctl, on)
+    assert t.state.name.ends_with("!")
+}
+
 test "dialogs keep the focus, and Escape or the backdrop close them" {
     let page = r#"<button id="b" onclick="ask">x</button><dialog if="asking" onclose="ask"><button id="yes" onclick="quit">Yes</button><button id="no" onclick="ask">No</button></dialog>"#
     let t = Tester.new(page, Demo {})

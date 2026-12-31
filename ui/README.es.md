@@ -67,6 +67,7 @@ Dale `GUIDE.md`, y `COMPONENTS.md` si necesita pestañas, menús o un calendario
 |---|---|
 | [`counter`](../examples/desktop/counter/main.blood) | El programa más pequeño |
 | [`todo`](../examples/desktop/todo/main.blood) | Una lista de tareas que se guarda en un archivo |
+| [`notes`](../examples/desktop/notes/main.blood) | Un editor de texto que abre y guarda archivos, y pregunta antes de perder cambios |
 | [`inventory`](../examples/desktop/inventory/main.blood) | Una tabla con buscador, un formulario con comprobaciones, ajustes y tema oscuro |
 | [`gallery`](../examples/desktop/gallery/main.blood) | Todos los controles y componentes, en claro y oscuro |
 | [`speed`](../bench/ui/main.blood) | Las medidas de abajo |
@@ -105,6 +106,7 @@ Cada archivo hace una cosa, y solo los últimos saben de ventanas:
 | `layout.blood` | Decide dónde va cada cosa |
 | `paint.blood`, `canvas.blood` | Hacen la lista de lo que se dibuja, la comparan con la anterior y dibujan la diferencia |
 | `page.blood`, `edit.blood` | Puntero, teclado, foco y campos de texto |
+| `picker.blood` | La página para elegir un archivo en Linux. Windows tiene su propia ventana para eso |
 | `testing.blood` | `Tester` e imágenes de una página |
 | `app.blood` | El ciclo del programa |
 | `window.blood` | Lo que una ventana le cuenta a la página, igual en todos los sistemas |
@@ -115,13 +117,13 @@ Otro sistema solo necesita un archivo como `win.blood`.
 
 Blood tiene un paquete oficial `ui` que dibuja con la tarjeta gráfica y necesita `wgpu-native`. Redraw UI solo necesita el procesador y lo que ya trae un escritorio Linux o Windows.
 
-En Linux el programa habla con la pantalla por un socket y no llama a ninguna función ajena. En Windows la única forma de tener una ventana es llamar al sistema, así que `win.blood` llama a `user32`, `gdi32` y `kernel32`, que están en todos los Windows. Por eso los programas escriben `allow_ffi: true` y entregan `redraw_ui.Desktop`. No hay código C.
+En Linux el programa habla con la pantalla por un socket y no llama a ninguna función ajena. En Windows la única forma de tener una ventana es llamar al sistema, así que `win.blood` llama a `user32`, `gdi32`, `comdlg32` y `kernel32`, que están en todos los Windows. Por eso los programas escriben `allow_ffi: true` y entregan `redraw_ui.Desktop`. No hay código C.
 
 ## Limitaciones
 
 - Aún no hay ventana para macOS.
 - En Windows, la página y sus eventos `tick` se detienen mientras se arrastra la ventana por el título. Al cambiar su tamaño siguen. Si se apaga Windows, el programa puede acabar sin su evento `closing`.
-- Una ventana por programa. Los diálogos van dentro. No hay selector de archivos ni menú del sistema.
+- Una ventana por programa. Los diálogos van dentro. No hay menú del sistema. Se elige un archivo cada vez, y no se puede elegir una carpeta.
 - Sin JavaScript. No es un navegador y no abre sitios web.
 - Sin animaciones, degradados, `transform` ni `calc()`. La guía tiene la lista del CSS que funciona.
 - Las fuentes deben ser TrueType (`.ttf`). Los emojis no tienen color.

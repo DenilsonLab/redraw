@@ -10,7 +10,7 @@ Redraw is one 2D engine in Blood (`redraw/`) and two libraries on top: Redraw UI
 
 1. Read [`ui/GUIDE.md`](ui/GUIDE.md) first, whole. It is one page and has the complete API: template, events, elements, every CSS property and the tests. If something isn't there, the library doesn't have it.
 2. For tabs, menus, notices, switches, charts, folds or a calendar, copy from [`ui/COMPONENTS.md`](ui/COMPONENTS.md).
-3. Start from a program in `examples/desktop/`: `counter` is the smallest, `todo` saves a file, `inventory` has a table with a form.
+3. Start from a program in `examples/desktop/`: `counter` is the smallest, `todo` remembers its data, `notes` opens and saves files the person chooses, `inventory` has a table with a form.
 4. Check your work without a screen:
    - `blood test NAME`, with a test that starts with `assert t.problems() == ""`. That finds every mistake of the page, with its line.
    - `REDRAW_UI_SHOT=page.png blood run NAME.main` writes a picture of the page. Look at it.

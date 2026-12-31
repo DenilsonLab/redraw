@@ -105,6 +105,23 @@ fn on_and_save(mut a: App, move e: redraw_ui.Event, mut c: redraw_ui.Ctl) needs 
 
 In `main`: `redraw_ui.run(window, PAGE, load(), on_and_save)`.
 
+### Letting the person choose a file
+
+`c.open_file` and `c.save_file` show the window to choose a file. They only ask: when the person chooses, the event you named arrives, and there the program reads or writes. If they cancel, nothing arrives.
+
+```blood
+"open" => c.open_file("opened", "txt md"),                // which endings to show; "" is every file
+"save" => c.save_file("save_to", "notes.txt", "txt md"),  // it asks before replacing a file
+"opened" => {                                             // e.value is the path; e.arg, the name of the file
+    let text: Option<str> = try std.sys.Fs.read_text(e.value)
+    match text { .Some(t) => a.text = move t, .None => a.error = "Can't read ${e.arg}." }
+}
+"save_to" => { let _ = try std.sys.Fs.write(e.value, std.bytes.of_str(a.text)) }
+"closing" => if a.changed { c.stay(); a.asking = true },  // keep the window open to ask about unsaved changes
+```
+
+These lines go in the `match` of `on`, which then `needs { std.sys.Fs }`. `examples/desktop/notes` is a whole editor made this way.
+
 ## Blood API
 
 | | |
@@ -117,6 +134,9 @@ In `main`: `redraw_ui.run(window, PAGE, load(), on_and_save)`.
 | `c.title("…")` | Changes the title |
 | `c.focus("id")` | Moves the focus to the element with that `id`, after the page is updated: it can be one that has just appeared |
 | `c.copy_text("…")` | Fills the clipboard |
+| `c.open_file("event", "png jpg")` | Lets the person choose a file. Then `event` arrives with its path in `value` and its name in `arg` |
+| `c.save_file("event", "name.png", "png")` | The same, to choose where to save. The program writes the file |
+| `c.stay()` | In the event "closing", keeps the window open |
 | `snapshot(html, state, window, scale)` | A PNG file of the page as `Vec<u8>`. `scale` is an `f32`, such as `1.0`. The way to see a dialog, or any other state |
 
 Events that come on their own: `"input"` after a `bind` changes the state (`arg` is its path), `"tick"`, and `"closing"` when the window closes. End `match e.name` with `_ => {}`.
@@ -281,6 +301,7 @@ A form in two columns:
 | `t.choose("#size", "Large", on)` | Chooses an option of a `<select>`, by its text or its value |
 | `t.press("ctrl+s", on)` | Presses keys: `enter tab escape space up f5`… |
 | `t.send("tick", on)` | Sends an event by name |
+| `t.pick_file("/a/b.txt", on)` | Answers `c.open_file` or `c.save_file` as if a person chose that path. `t.asks_file()` tells if the program is asking |
 | `t.text("h1")`, `t.value("#name")` | What an element shows, or what a control holds |
 | `t.count(".row")`, `t.is_visible("dialog")` | How many match, and whether it can be seen |
 | `t.state`, `t.ctl` | The state, and what was asked of the window |

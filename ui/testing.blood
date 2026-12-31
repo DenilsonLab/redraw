@@ -97,6 +97,20 @@ pub fn Tester.choose<S: std.Json + std.Storable>(mut t: Tester<S>, selector: str
     t.press("enter", on)
 }
 
+/// Answers `c.open_file` or `c.save_file` as if a person chose this path, without touching the disk.
+pub fn Tester.pick_file<S: std.Json + std.Storable>(mut t: Tester<S>, path: str, on: (mut S, move Event, mut Ctl) -> ()) needs { std.test.Asserts } {
+    let asked = std.mem.replace(mut t.ctl.asked, .None)
+    if !asked.is_some() { std.test.fail_msg("The program didn't ask for a file") }
+    if asked is .Some(ask) {
+        t.page.events.push(Event { name: ask.event.clone(), arg: leaf(path), value: path.clone() })
+        pump(mut t.page, mut t.state, mut t.ctl, on)
+        t.page.settle()
+    }
+}
+
+/// Whether the program is asking for a file.
+pub fn Tester.asks_file<S>(t: Tester<S>) -> bool { t.ctl.asked.is_some() }
+
 /// Presses a key such as "enter", "tab", "ctrl+s" or "shift+tab".
 pub fn Tester.press<S: std.Json + std.Storable>(mut t: Tester<S>, keys: str, on: (mut S, move Event, mut Ctl) -> ()) {
     let mods = Mods {}

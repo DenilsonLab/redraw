@@ -61,6 +61,8 @@ pub extern service Desktop {
     priv fn read_clip(kind: u32) -> u64 = "GetClipboardData"
     priv fn write_clip(kind: u32, memory: u64) -> u64 = "SetClipboardData"
 
+    priv fn open_file(mut a: WinAsk) -> i32 = "GetOpenFileNameW"
+    priv fn save_file(mut a: WinAsk) -> i32 = "GetSaveFileNameW"
     priv fn message_box(window: u64, @ptr text: [u16], @ptr title: [u16], kind: u32) -> i32 = "MessageBoxW"
     priv fn paper(window: u64) -> u64 = "GetDC"
     priv fn drop_paper(window: u64, paper: u64) -> i32 = "ReleaseDC"
@@ -91,6 +93,15 @@ struct WinClass { size: u32 = 80, style: u32 = 0, handler: u64 = 0, more: i32 = 
 @derive(Copy)
 @repr(C)
 struct WinPicture { size: u32 = 40, w: i32 = 0, h: i32 = 0, planes: u16 = 1, bits: u16 = 32, packing: u32 = 0, bytes: u32 = 0, per_x: i32 = 0, per_y: i32 = 0, used: u32 = 0, important: u32 = 0 }
+
+/// What the window of the system to choose a file needs.
+@derive(Copy)
+@repr(C)
+struct WinAsk {
+    size: u32 = 152, owner: u64 = 0, module: u64 = 0, kinds: u64 = 0, own_kind: u64 = 0, own_kind_size: u32 = 0, kind: u32 = 1,
+    path: u64 = 0, path_size: u32 = 0, name: u64 = 0, name_size: u32 = 0, folder: u64 = 0, title: u64 = 0, flags: u32 = 0,
+    name_at: u16 = 0, ending_at: u16 = 0, ending: u64 = 0, data: u64 = 0, hook: u64 = 0, template: u64 = 0, more: u64 = 0, more_size: u32 = 0, more_flags: u32 = 0
+}
 
 /// A border being dragged.
 @derive(Copy)
@@ -281,6 +292,49 @@ fn WinScreen.ask_paste(mut s: WinScreen, mut out: Vec<Happening>) needs { Deskto
     let _ = Desktop.close_clip()
 }
 
+fn WinScreen.is_there(s: WinScreen) -> bool needs { Desktop } { Desktop.exists(s.window) != 0 }
+
+/// The list of endings as the system wants it: pairs of a name and a pattern, each ended by a zero.
+fn win_kinds(kinds: [str]) -> Vec<u16> {
+    let out: Vec<u16> = []
+    if kinds.len() > 0 {
+        let all = std.text.join([std.text.concat("*.", k) for k in kinds], ";")
+        for _twice: u8 in 0..2 { for u in wide(all) { out.push(u) } }
+    }
+    for u in wide("*.*") { out.push(u) }
+    for u in wide("*.*") { out.push(u) }
+    out.push(0)
+    out
+}
+
+/// Opens the window of the system to choose a file. Returns its path, or "" if none was chosen.
+fn WinScreen.ask_file(mut s: WinScreen, ask: Ask) -> str needs { Desktop } {
+    if !s.is_there() { return "" }
+    let room: u64 = 32768
+    let path: Vec<u16> = wide(ask.name)
+    while path.len() < room { path.push(0) }
+    let kinds = win_kinds(ask.kinds.view_of())
+    let ending = wide(if ask.kinds.len() > 0 { ask.kinds[0].clone() } else { "" })
+    let at = Desktop.alloc(0, room * 2)
+    let kinds_at = Desktop.alloc(0, kinds.len() * 2)
+    let ending_at = Desktop.alloc(0, ending.len() * 2)
+    Desktop.put(at, path.view_of(), room * 2)
+    Desktop.put(kinds_at, kinds.view_of(), kinds.len() * 2)
+    Desktop.put(ending_at, ending.view_of(), ending.len() * 2)
+    // Don't change the folder of the program; the path must be real; ask before replacing.
+    let a = WinAsk { owner: s.window, kinds: kinds_at, path: at, path_size: room.to_u32(), flags: 0x80000 | 0x800 | 0x8 | 0x4 | if ask.save { 0x2 } else { 0x1000 } }
+    if ask.kinds.len() > 0 { a.ending = ending_at }
+    // The buttons that were down are let go in the other window.
+    s.held = false
+    let _ = Desktop.release()
+    let ok = if ask.save { Desktop.save_file(mut a) } else { Desktop.open_file(mut a) }
+    let _ = Desktop.take(mut path, at, room.to_i32())
+    let _ = Desktop.free(at)
+    let _ = Desktop.free(kinds_at)
+    let _ = Desktop.free(ending_at)
+    if ok == 0 { "" } else { narrow(path.view_of()) }
+}
+
 /// Waits for something to happen, up to some milliseconds, and tells it.
 fn WinScreen.wait(mut s: WinScreen, ms: Option<u64>) -> Vec<Happening> needs { Desktop } {
     let out: Vec<Happening> = []
@@ -321,7 +375,10 @@ priv fn down(key: i32) -> bool needs { Desktop } { Desktop.key_state(key) < 0 }
 
 priv fn WinScreen.handle(mut s: WinScreen, m: WinMessage, mut out: Vec<Happening>) needs { Desktop } {
     let (x, y) = halves(m.b)
+    if wants_close(m, down(0x12)) { out.push(.Close); return }
     match m.kind {
+        // The button goes down on the cross. Windows would close the window without asking.
+        0xa1 if m.a == 20 => return,
         // Close, sent by other programs, and the end of the program.
         0x10 | 0x12 => { out.push(.Close); return }
         0x0f => { let _ = Desktop.default(m); out.push(.Expose); return }
@@ -391,13 +448,26 @@ priv fn WinScreen.moved(mut s: WinScreen, m: WinMessage, x: i64, y: i64, mut out
     out.push(.Move { x, y })
 }
 
+/// Whether the person wants to close: letting the button go on the cross, a double click on the
+/// icon, Close in the menu of the window, or Alt with F4. Left to Windows, all of these would
+/// destroy the window before the program could say anything.
+fn wants_close(m: WinMessage, alt: bool) -> bool {
+    match m.kind {
+        0xa2 => m.a == 20,
+        0xa3 => m.a == 3,
+        0x112 => (m.a & 0xfff0) == 0xf060,
+        0x104 => m.a == 115 && alt,
+        _ => false,
+    }
+}
+
 /// A key goes down. False if Windows has to see it too.
 priv fn WinScreen.pressed(mut s: WinScreen, m: WinMessage, mut out: Vec<Happening>) -> bool needs { Desktop } {
     // Alt Gr looks like Ctrl and Alt together, but it writes.
     let writes = down(0xa5) && down(0x11)
     let mods = Mods { ctrl: down(0x11) && !writes, shift: down(0x10), alt: down(0x12) && !writes }
-    // Alt with F4 closes the window and with the space bar opens its menu.
-    if mods.alt && (m.a == 115 || m.a == 32) { let _ = Desktop.letters(m); return false }
+    // Alt with the space bar opens the menu of the window.
+    if mods.alt && m.a == 32 { let _ = Desktop.letters(m); return false }
     if m.a == 18 { return true }
     if win_key(m.a) is .Some(key) { out.push(.Press { key, mods }); return true }
     if mods.ctrl || mods.alt {

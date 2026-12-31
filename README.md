@@ -43,6 +43,7 @@ The three keep the same promises: no external dependencies, no C code, and speed
 |---|---|---|
 | [`counter`](examples/desktop/counter/main.blood) | Redraw UI | The smallest window |
 | [`todo`](examples/desktop/todo/main.blood) | Redraw UI | A list saved in a file |
+| [`notes`](examples/desktop/notes/main.blood) | Redraw UI | A text editor that opens and saves files |
 | [`inventory`](examples/desktop/inventory/main.blood) | Redraw UI | A table with search, forms, settings and a dark theme |
 | [`gallery`](examples/desktop/gallery/main.blood) | Redraw UI | Every control and component |
 | [Crystal Cave](https://denilsonlab.github.io/redraw/js/examples/cave.html) | redraw2d | Sprite sheets, maps of tiles and see-through water |

@@ -43,6 +43,7 @@ Las tres partes cumplen lo mismo: ninguna dependencia externa, nada de código C
 |---|---|---|
 | [`counter`](examples/desktop/counter/main.blood) | Redraw UI | La ventana más pequeña |
 | [`todo`](examples/desktop/todo/main.blood) | Redraw UI | Una lista guardada en un archivo |
+| [`notes`](examples/desktop/notes/main.blood) | Redraw UI | Un editor de texto que abre y guarda archivos |
 | [`inventory`](examples/desktop/inventory/main.blood) | Redraw UI | Una tabla con buscador, formularios, ajustes y tema oscuro |
 | [`gallery`](examples/desktop/gallery/main.blood) | Redraw UI | Todos los controles y componentes |
 | [Crystal Cave](https://denilsonlab.github.io/redraw/js/examples/cave.html) | redraw2d | Hojas de sprites, mapas de casillas y agua transparente |

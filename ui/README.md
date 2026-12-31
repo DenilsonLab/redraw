@@ -67,6 +67,7 @@ Give it `GUIDE.md`, and `COMPONENTS.md` if it needs tabs, menus or a calendar. B
 |---|---|
 | [`counter`](../examples/desktop/counter/main.blood) | The smallest program |
 | [`todo`](../examples/desktop/todo/main.blood) | A to-do list saved in a file |
+| [`notes`](../examples/desktop/notes/main.blood) | A text editor that opens and saves files, and asks before losing changes |
 | [`inventory`](../examples/desktop/inventory/main.blood) | A table with search, a form with checks, settings and a dark theme |
 | [`gallery`](../examples/desktop/gallery/main.blood) | Every control and component, in light and dark |
 | [`speed`](../bench/ui/main.blood) | The measurements below |
@@ -105,6 +106,7 @@ Each file does one thing, and only the last ones know about windows:
 | `layout.blood` | Decides where everything goes |
 | `paint.blood`, `canvas.blood` | Make a list of what to draw, compare it with the last one and draw the difference |
 | `page.blood`, `edit.blood` | Pointer, keyboard, focus and text fields |
+| `picker.blood` | The page to choose a file on Linux. Windows has its own window for that |
 | `testing.blood` | `Tester` and pictures of a page |
 | `app.blood` | The loop of the program |
 | `window.blood` | What a window tells the page, the same for every system |
@@ -113,7 +115,7 @@ Each file does one thing, and only the last ones know about windows:
 
 A new system only needs a file like `win.blood`.
 
-On Linux the program speaks with the display through a socket and calls no foreign function. On Windows the only way to a window is to call the system, so `win.blood` calls `user32`, `gdi32` and `kernel32`, which every Windows has. That is why programs write `allow_ffi: true` and provide `redraw_ui.Desktop`. There is no C code.
+On Linux the program speaks with the display through a socket and calls no foreign function. On Windows the only way to a window is to call the system, so `win.blood` calls `user32`, `gdi32`, `comdlg32` and `kernel32`, which every Windows has. That is why programs write `allow_ffi: true` and provide `redraw_ui.Desktop`. There is no C code.
 
 Blood has an official `ui` package that draws with the GPU and needs `wgpu-native`. Redraw UI needs only the processor and what a Linux desktop or Windows already has.
 
@@ -121,7 +123,7 @@ Blood has an official `ui` package that draws with the GPU and needs `wgpu-nativ
 
 - No macOS window yet.
 - On Windows, the page and its `tick` events stop while someone drags the window by its title. They go on when changing its size. When Windows itself shuts down, the program may end without its `closing` event.
-- One window for each program. Dialogs are inside it. There is no file picker or system menu.
+- One window for each program. Dialogs are inside it. There is no system menu. Choosing a file picks one at a time, and there is no way to choose a folder.
 - No JavaScript. This isn't a browser and it can't open web sites.
 - No animations, gradients, `transform` or `calc()`. The guide has the list of what CSS works.
 - Fonts must be TrueType (`.ttf`). Emoji have no color.

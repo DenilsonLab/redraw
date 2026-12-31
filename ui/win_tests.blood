@@ -43,3 +43,9 @@ test "double and triple clicks" {
     assert c.next(1500, 400, 90, 5) == 1
     assert c.next(2500, 400, 90, 5) == 1
 }
+
+test "every way of closing the window asks the program first" {
+    assert wants_close(WinMessage { kind: 0xa2, a: 20 }, false) && wants_close(WinMessage { kind: 0xa3, a: 3 }, false)
+    assert wants_close(WinMessage { kind: 0x112, a: 0xf063 }, false) && wants_close(WinMessage { kind: 0x104, a: 115 }, true)
+    assert !wants_close(WinMessage { kind: 0x112, a: 0xf020 }, false) && !wants_close(WinMessage { kind: 0x104, a: 115 }, false)
+}

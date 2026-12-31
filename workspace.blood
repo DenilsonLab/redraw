@@ -1,6 +1,6 @@
 Workspace { members: [
     "redraw", "ui", "js/bridge",
-    "examples/desktop/counter", "examples/desktop/todo", "examples/desktop/inventory", "examples/desktop/gallery",
+    "examples/desktop/counter", "examples/desktop/todo", "examples/desktop/notes", "examples/desktop/inventory", "examples/desktop/gallery",
     "examples/games/bricks", "examples/games/storm",
     "bench/naive", "bench/drawing", "bench/ui",
 ] }
