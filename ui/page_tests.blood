@@ -248,3 +248,12 @@ test "accents, dead keys and the number pad" {
     assert k.press(13, 0x10) is .Text("7") && k.press(13, 0) is .Special { key: .Home, .. }
     assert k.press(10, 4) is .Special { key: .Letter('a'), .. }
 }
+
+test "a change is drawn even if something asked where things are before the frame" {
+    let t = Tester.new("<p>{next}</p>", Demo {})
+    assert t.redraw() > 0 && t.redraw() == 0
+    t.state.next = 2
+    t.page.update(std.json.encode(t.state))
+    t.page.settle()
+    assert t.redraw() > 0
+}

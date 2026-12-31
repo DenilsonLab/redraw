@@ -150,3 +150,16 @@ pub fn snapshot<S: std.Json + std.Storable>(html: str, state: S, window: Window,
     let _ = p.frame()
     write_png(Picture { w: p.canvas.size.w.to_u32(), h: p.canvas.size.h.to_u32(), pixels: p.canvas.px.clone() })
 }
+
+/// Moves the pointer to a place of the page, in CSS pixels.
+pub fn Tester.move_to<S>(mut t: Tester<S>, x: i64, y: i64) { t.page.pointer_move(x, y) }
+
+/// Turns the wheel over a place of the page, in CSS pixels. Down is positive.
+pub fn Tester.scroll<S>(mut t: Tester<S>, x: i64, y: i64, dy: f32) { t.page.wheel(x, y, 0.0, dy) }
+
+/// Draws what changed since the last time and returns how many pixels that was.
+pub fn Tester.redraw<S>(mut t: Tester<S>) -> i64 {
+    let out: i64 = 0
+    for a in t.page.frame() { out += a.size() }
+    out
+}

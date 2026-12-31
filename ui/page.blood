@@ -40,6 +40,9 @@ struct Page {
     data: Data
     l: Layout = Layout {}
     list: List = List {}
+    /// What the canvas shows, unless `list` is already on it.
+    drawn: List = List {}
+    is_drawn: bool = false
     canvas: Canvas
     scale: f32
     stale: Stale = .Dom
@@ -262,6 +265,7 @@ fn Page.relist(mut p: Page) {
         p.scrolls[i].1 = std.f32.clamp(p.scrolls[i].1, 0.0, mx)
         p.scrolls[i].2 = std.f32.clamp(p.scrolls[i].2, 0.0, my)
     }
+    if p.is_drawn { p.drawn = std.mem.replace(mut p.list, List {}); p.is_drawn = false }
     p.list = List.build(p.doc, p.l, p.eye())
     p.list_popup()
     p.list_tip()
@@ -269,10 +273,10 @@ fn Page.relist(mut p: Page) {
 
 /// Draws what changed since the last frame and returns where.
 fn Page.frame(mut p: Page) -> Vec<Area> {
-    let old = std.mem.replace(mut p.list, List {})
-    let settled = p.stale == .Nothing
-    if settled { p.list = move old; if !p.whole_frame { return [] }; old = List {} } else { p.settle() }
-    let areas: Vec<Area> = if p.whole_frame { [p.canvas.all()] } else { changes(old, p.list) }
+    p.settle()
+    if p.is_drawn && !p.whole_frame { return [] }
+    let areas: Vec<Area> = if p.whole_frame { [p.canvas.all()] } else { changes(p.drawn, p.list) }
+    p.is_drawn = true
     p.whole_frame = false
     for a in areas { p.canvas.draw(p.list, mut p.doc.fonts, mut p.doc.pictures, a) }
     move areas
