@@ -76,6 +76,8 @@ fn Page.new(html: str, css: str, move json: str, move fonts: Fonts, w: i64, h: i
     let sheet = Sheet.new()
     let problems = template.problems.clone()
     for slip in sheet.add(THEME) { problems.push(Problem { line: 0, col: 0, message: "In the theme: ${slip.message}" }) }
+    // Any rule of the program wins over any rule of the theme.
+    sheet.base = 1 << 30
     for block in template.styles {
         for slip in sheet.add(block.css) {
             let (line, col) = place(block.css, slip.at)

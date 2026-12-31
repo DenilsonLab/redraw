@@ -216,3 +216,34 @@ test "PNG files read back as they were written" {
     match read_png(bytes) { .Ok(q) => assert q.w == 3 && q.pixels == p.pixels, .Err(e) => assert e == "" }
     for cut in 0..bytes.len() { assert read_png(bytes.view_of()[0..cut].to_vec()) is .Err(_) || cut >= bytes.len() - 16 }
 }
+
+test "on-or-off attributes take conditions" {
+    let t = Tester.new("<input id=a bind=name><button id=b disabled=\"{name == ''}\" onclick=go>x</button><dialog open=\"{name == 'z' || next > 5}\"><p id=d>hi</p></dialog>", Demo {})
+    assert t.problems() == "" && !t.is_visible("#d")
+    t.click("#b", on)
+    assert t.state.log == ""
+    t.type_in("#a", "z", on)
+    assert t.is_visible("#d")
+    t.type_in("#a", "y", on)
+    t.click("#b", on)
+    assert t.state.log == "go::;" && !t.is_visible("#d")
+}
+
+test "the CSS of the program wins over the theme, and rows place inline elements" {
+    let t = Tester.new("<style>button { color: #ff0000 } .r { display: flex; justify-content: space-between } i { text-transform: uppercase }</style><div class=r><b>a</b><span id=s>right</span></div><button class=plain>x</button><i>ñu groß</i>", Demo {})
+    let n = t.page.find("#s")
+    assert t.page.area_of(n).x0 > 400
+    assert t.page.doc.look(t.page.find("button")).color == redraw.rgb(255, 0, 0)
+    assert t.text("i") == "ÑU GROSS"
+}
+
+test "accents, dead keys and the number pad" {
+    // Code 10 has "a", 11 the acute accent, 12 "q" and "@" with AltGr, 13 the number pad.
+    let k = Keyboard { first: 10, per: 6, syms: [0x61, 0x41, 0, 0, 0, 0, 0xfe51, 0xfe57, 0, 0, 0, 0, 0x71, 0x51, 0, 0, 0x40, 0, 0xff95, 0xffb7, 0, 0, 0, 0] }
+    assert k.press(11, 0) is .Nothing && k.press(10, 0) is .Text("á")
+    assert k.press(11, 1) is .Nothing && k.press(10, 1) is .Text("Ä")
+    assert k.press(11, 0) is .Nothing && k.press(12, 0) is .Text("´q")
+    assert k.press(12, 0x80) is .Text("@") && k.press(10, 2) is .Text("A")
+    assert k.press(13, 0x10) is .Text("7") && k.press(13, 0) is .Special { key: .Home, .. }
+    assert k.press(10, 4) is .Special { key: .Letter('a'), .. }
+}

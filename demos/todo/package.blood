@@ -1,0 +1,8 @@
+/// A to-do list that remembers its tasks.
+Package {
+    name: "todo"
+    version: "0.1.0"
+    entry: "todo.main"
+    deps: [Dep { name: "redraw_ui", caps: [.Fs, .Net, .Env, .Clock, .Stdio] }]
+    caps: [.Fs, .Net, .Env, .Clock, .Stdio]
+}

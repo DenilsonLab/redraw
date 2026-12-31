@@ -191,7 +191,10 @@ fn Builder.add_one(mut b: Builder, t: Template, data: Data, at: u32, parent: u32
     if tag.tag.len() == 0 { n.text = b.fill(tag, data, tag.text) }
     let kind = ""
     for a in tag.attrs {
-        if a.cond is .Some(c) && !b.holds(tag, data, c) { continue }
+        if a.cond is .Some(c) && !b.holds(tag, data, c) {
+            if a.name == "open" { n.hidden = true }
+            continue
+        }
         if a.name == "bind" {
             let path = a.parts[0].text.clone()
             match data.look(path, b.locals) {

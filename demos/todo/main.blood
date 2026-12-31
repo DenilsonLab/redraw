@@ -1,0 +1,107 @@
+/// A to-do list that remembers its tasks in `todo.json`, in the folder where it runs.
+namespace todo
+
+@derive(std.Json)
+struct Task { id: i64, text: str, done: bool }
+
+@derive(std.Json)
+struct App {
+    tasks: Vec<Task> = []
+    draft: str = ""
+    show: str = "all"
+    next_id: i64 = 1
+    // Worked out from the rest, for the page.
+    left: i64 = 0
+    shown: Vec<Task> = []
+}
+
+const PAGE: str = r#"
+<style>
+  body { height: 100vh; margin: 0; padding: 24px; display: flex; flex-direction: column; gap: 14px; }
+  header, .new, .task, footer { display: flex; align-items: center; gap: 10px; }
+  h1 { margin: 0; flex: 1; }
+  .muted { color: var(--muted); }
+  .new input { flex: 1; }
+  .list { flex: 1; overflow: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+  .task { padding: 9px 12px; border-bottom: 1px solid var(--line); }
+  .task:hover { background: var(--hover); }
+  .task label { flex: 1; display: flex; align-items: center; gap: 10px; }
+  .done { color: var(--muted); text-decoration: line-through; }
+  .empty { padding: 48px 20px; text-align: center; color: var(--muted); }
+  .on { background: var(--hover); }
+</style>
+
+<header>
+  <h1>Tasks</h1>
+  <span class="muted">{left} left</span>
+</header>
+
+<form class="new" onsubmit="add">
+  <input bind="draft" placeholder="What needs doing?" autofocus>
+  <button type="submit" disabled="{draft == ''}">Add</button>
+</form>
+
+<div class="list">
+  <div class="task" each="t in shown" key="t.id">
+    <label><input type="checkbox" checked="{t.done}" onchange="toggle({t.id})"><span class:done="t.done">{t.text}</span></label>
+    <button class="plain" title="Delete this task" onclick="remove({t.id})">Delete</button>
+  </div>
+  <p class="empty" if="!shown.length">Nothing here. Write a task above and press Enter.</p>
+</div>
+
+<footer>
+  <button class="plain" class:on="show == 'all'" onclick="show(all)">All</button>
+  <button class="plain" class:on="show == 'open'" onclick="show(open)">Open</button>
+  <button class="plain" class:on="show == 'done'" onclick="show(done)">Done</button>
+</footer>
+"#
+
+fn App.refresh(mut a: App) {
+    a.left = 0
+    a.shown = []
+    for t in a.tasks {
+        if !t.done { a.left += 1 }
+        if a.show == "all" || (a.show == "done") == t.done { a.shown.push(t.clone()) }
+    }
+}
+
+fn on(mut a: App, move e: redraw_ui.Event, mut _c: redraw_ui.Ctl) needs { std.sys.Fs, std.sys.Stdio } {
+    match e.name {
+        "add" => {
+            let text = a.draft.trim()
+            if text.len() == 0 { return }
+            a.tasks.push(Task { id: a.next_id, text: move text, done: false })
+            a.next_id += 1
+            a.draft = ""
+        }
+        "toggle" => for i in 0..a.tasks.len() { if a.tasks[i].id == e.int() { a.tasks[i].done = !a.tasks[i].done } },
+        "remove" => a.tasks = [t.clone() for t in a.tasks if t.id != e.int()],
+        "show" => a.show = e.arg.clone(),
+        _ => return,
+    }
+    a.refresh()
+    save(a)
+}
+
+fn save(a: App) needs { std.sys.Fs, std.sys.Stdio } {
+    let bytes = std.bytes.of_str(std.json.encode(a.tasks))
+    let ok = try { std.sys.Fs.write("todo.json", bytes)?; true } catch { _ => false }
+    if !ok { std.sys.Stdio.eprintln("Can't save todo.json.") }
+}
+
+fn load() -> App needs { std.sys.Fs } {
+    let a = App {}
+    let text: Option<str> = try std.sys.Fs.read_text("todo.json")
+    let tasks: Option<Vec<Task>> = try std.json.decode<Vec<Task>>(text ?? "")
+    a.tasks = move tasks ?? []
+    for t in a.tasks { a.next_id = std.num.max(a.next_id, t.id + 1) }
+    a.refresh()
+    a
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let window = redraw_ui.Window { title: "Tasks", w: 460, h: 560 }
+        redraw_ui.run(window, PAGE, load(), on)
+    }
+}

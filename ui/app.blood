@@ -44,3 +44,106 @@ fn pump<S: std.Json + std.Storable>(mut p: Page, mut state: S, mut ctl: Ctl, on:
         ctl.focus_id = ""
     }
 }
+
+/// Opens a window with a page and runs until it closes. Returns the exit code for `main`: 0, or 2
+/// if the page has mistakes or there is no display, with the reasons in the error output.
+///
+/// `on` gets every event with the state, and the page always shows the state that it leaves. When
+/// the window is about to close, `on` gets the event "closing".
+///
+/// With the variable `REDRAW_UI_SHOT=file.png`, it writes a picture of the page instead.
+pub fn run<S: std.Json + std.Storable>(window: Window, html: str, move start: S, on: (mut S, move Event, mut Ctl) -> ()) -> u8
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let state = move start
+    let shot = std.sys.Env.var("REDRAW_UI_SHOT") ?? ""
+    let scale = std.f64.clamp(std.num.parse_f64(std.sys.Env.var("REDRAW_UI_SCALE") ?? "") ?? 1.0, 0.5, 4.0).to_f32()
+    let page = Page.new(html, window.css, std.json.encode(state), Fonts.system(wanted_fonts(html, window.css)), whole(window.w.to_f32() * scale), whole(window.h.to_f32() * scale), scale)
+    page.load_pictures()
+    if page.problems.len() > 0 {
+        page.report(0)
+        return 2
+    }
+    if shot.len() > 0 {
+        let _ = page.frame()
+        let png = write_png(Picture { w: page.canvas.size.w.to_u32(), h: page.canvas.size.h.to_u32(), pixels: page.canvas.px.clone() })
+        let ok = try { std.sys.Fs.write(shot, png)?; true } catch { _ => false }
+        if !ok { std.sys.Stdio.eprintln("Can't write $shot.") }
+        return if ok { 0 } else { 2 }
+    }
+    match Screen.open(window.title, window.w, window.h) {
+        .Err(why) => { std.sys.Stdio.eprintln(why); 2 }
+        .Ok(screen) => { serve(move screen, mut page, mut state, window.tick_ms, on); 0 }
+    }
+}
+
+/// Writes the mistakes from number `from` on.
+fn Page.report(p: Page, from: u64) needs { std.sys.Stdio } {
+    for i in from..p.problems.len() { std.sys.Stdio.eprintln(p.problems[i].text()) }
+}
+
+priv fn serve<S: std.Json + std.Storable>(move screen: Screen, mut p: Page, mut state: S, tick_ms: u64, on: (mut S, move Event, mut Ctl) -> ())
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let ctl = Ctl {}
+    if screen.scale != p.scale {
+        p.scale = screen.scale
+        let (w, h) = (p.canvas.size.w.to_f32() * screen.scale, p.canvas.size.h.to_f32() * screen.scale)
+        p.resize(whole(w), whole(h))
+    }
+    let last = std.sys.Clock.now()
+    let since: u64 = 0
+    while !ctl.closing {
+        let told = p.problems.len()
+        let next = p.tick(0)
+        let areas = p.frame()
+        p.load_pictures()
+        p.report(told)
+        for a in areas { screen.show(p.canvas, a) }
+        screen.set_cursor(p.cursor())
+        if p.stale != .Nothing { next = .Some(0) }
+        if tick_ms > 0 {
+            let left = if since >= tick_ms { 0 } else { tick_ms - since }
+            next = .Some(std.num.min(next ?? left, left))
+        }
+        let happened = screen.wait(next)
+        let now = std.sys.Clock.now()
+        // Keeps the part of a millisecond that is left for the next round.
+        let passed = (now - last) / 1000000
+        last += passed * 1000000
+        let _ = p.tick(passed)
+        for h in happened {
+            match h {
+                .Resize { w, h } => p.resize(w, h),
+                .Move { x, y } => p.pointer_move(x, y),
+                .Down { x, y, clicks, shift } => p.pointer_down(x, y, clicks, shift),
+                .Up { x, y } => p.pointer_up(x, y),
+                .Wheel { x, y, dx, dy } => p.wheel(x, y, dx * 60.0 * p.scale, dy * 60.0 * p.scale),
+                .Press { key, mods } => p.key(key, mods),
+                .Text(t) => p.text(t),
+                .Paste(t) => p.paste(t),
+                .Expose => p.whole_frame = true,
+                .Leave => p.pointer_move(-1, -1),
+                .Close => ctl.closing = true,
+            }
+            pump(mut p, mut state, mut ctl, on)
+        }
+        if p.wants_paste {
+            p.wants_paste = false
+            let own: Vec<Happening> = []
+            screen.ask_paste(mut own)
+            for h in own { if h is .Paste(t) { p.paste(t); pump(mut p, mut state, mut ctl, on) } }
+        }
+        since += passed
+        if tick_ms > 0 && since >= tick_ms {
+            since = since % tick_ms
+            p.events.push(Event { name: "tick" })
+            pump(mut p, mut state, mut ctl, on)
+        }
+        if std.mem.replace(mut p.copied, .None) is .Some(text) { screen.copy_text(text) }
+        if std.mem.replace(mut ctl.copied, .None) is .Some(text) { screen.copy_text(text) }
+        if std.mem.replace(mut ctl.new_title, .None) is .Some(title) { screen.set_title(title) }
+    }
+    p.leave_field()
+    p.events.push(Event { name: "closing" })
+    pump(mut p, mut state, mut ctl, on)
+    screen.close()
+}

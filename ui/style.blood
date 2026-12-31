@@ -143,6 +143,7 @@ fn Styles.assign(mut s: Styles, sheet: Sheet, mut d: Dom) {
         let parent = d.nodes[i].parent
         if d.nodes[i].el == .Text {
             d.nodes[i].style = d.node(parent).style
+            if s.looks[d.nodes[i].style.to_u64()].upper { d.nodes[i].text = uppercase(d.nodes[i].text) }
             continue
         }
         let up = if parent == NONE { NONE } else { d.node(parent).style }
@@ -156,6 +157,9 @@ fn Styles.assign(mut s: Styles, sheet: Sheet, mut d: Dom) {
         }
         let base = if up == NONE { Look { size: 14.0 * s.scene.scale } } else { s.looks[up.to_u64()] }
         let look = s.compute(sheet, found, d.nodes[i].css, base)
+        // The children of a row or grid, and what floats, are blocks even if they are inline by nature.
+        let is_item = up != NONE && (base.display == .Flex || base.display == .Grid)
+        if (is_item || look.position == .Absolute || look.position == .Fixed) && (look.display == .Inline || look.display == .InlineBlock) { look.display = .Block }
         if d.nodes[i].hidden { look.display = .None }
         let me = s.looks.len().to_u32()
         s.looks.push(look)

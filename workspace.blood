@@ -1,1 +1,1 @@
-Workspace { members: ["redraw", "naive", "bench", "bricks", "storm", "bridge", "ui"] }
+Workspace { members: ["redraw", "naive", "bench", "bricks", "storm", "bridge", "ui", "demos/todo"] }

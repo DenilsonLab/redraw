@@ -310,10 +310,19 @@ fn Reader.attribute(mut r: Reader, mut e: Tag, name: str, value: str, has_value:
         e.attrs.push(Attr { name: "bind", parts: [Part { text: move path, is_hole: false }] })
         return
     }
+    let v = value.trim()
+    if listed(SWITCHES, name) && v.starts_with("{") && v.ends_with("}") {
+        let cond = r.cond(value, start)
+        e.attrs.push(Attr { name: name.clone(), parts: [Part { text: "true", is_hole: false }], cond: move cond })
+        return
+    }
     // An attribute without a value, such as `disabled`, is on.
     let parts: Vec<Part> = if has_value { r.parts(value, start) } else { [Part { text: "true", is_hole: false }] }
     e.attrs.push(Attr { name: name.clone(), parts: move parts })
 }
+
+/// Attributes that are on or off. They take a condition, as `if` does.
+priv const SWITCHES: str = " checked selected disabled hidden open readonly autofocus "
 
 /// `{path}` is accepted where only a path makes sense.
 priv fn unhole(value: str) -> str {

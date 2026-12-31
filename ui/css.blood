@@ -29,6 +29,8 @@ struct Sheet {
     by_class: Map<str, Vec<u32>>
     by_tag: Map<str, Vec<u32>>
     by_any: Vec<u32>
+    /// Added to the weight of every rule from here on.
+    base: u32 = 0
 }
 
 fn Sheet.new() -> Sheet {
@@ -110,7 +112,7 @@ fn Sheet.rules_until_end(mut s: Sheet, mut r: CssReader, min_w: f32, max_w: f32,
         let to = s.decls.len()
         for one in head.split(",") {
             match read_selector(one.trim()) {
-                .Some(path) => s.push_rule(Rule { weight: weigh(path), path, from, to, min_w, max_w }),
+                .Some(path) => s.push_rule(Rule { weight: s.base + weigh(path), path, from, to, min_w, max_w }),
                 .None => r.slip(start, "The selector \"${one.trim()}\" is not supported."),
             }
         }
