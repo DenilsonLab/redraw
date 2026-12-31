@@ -1,0 +1,225 @@
+/// The state of the program, as the page sees it: a tree over its JSON text.
+///
+/// Every value remembers where it is in the text, so `bind` can replace one value without knowing
+/// the type of the state.
+namespace redraw_ui
+
+/// "No node", in every arena of the library.
+priv const NONE: u32 = 0xffffffff
+
+@derive(Copy, Eq, Show)
+enum Kind { Null, Bool, Number, Text, List, Object }
+
+@derive(Copy)
+struct Value {
+    kind: Kind
+    from: u64
+    to: u64
+    key_from: u64 = 0
+    key_to: u64 = 0
+    first: u32 = 0xffffffff
+    next: u32 = 0xffffffff
+    count: u32 = 0
+}
+
+/// `values[0]` is the root.
+struct Data { json: str, values: Vec<Value> }
+
+/// A name introduced by `each`: an item of a list, or its position.
+struct Local { name: str, value: u32, index: u64, is_index: bool }
+
+/// `json` comes from `std.json.encode`, so it is well formed. Anything else gives an empty tree.
+fn Data.parse(move json: str) -> Data {
+    let d = Data { json, values: [] }
+    let at: u64 = 0
+    let root = read_value(d.json, mut d.values, mut at, 0)
+    if root == NONE {
+        d.values.clear()
+        d.values.push(Value { kind: .Null, from: 0, to: 0 })
+    }
+    move d
+}
+
+priv fn skip_space(s: str, mut at: u64) {
+    while at < s.len() && s.byte(at) <= ' ' { at += 1 }
+}
+
+/// Moves `at` past a string and returns where its contents end.
+priv fn skip_string(s: str, mut at: u64) -> u64 {
+    at += 1
+    while at < s.len() && s.byte(at) != '"' {
+        at += if s.byte(at) == '\\' { 2 } else { 1 }
+    }
+    let end = std.num.min(at, s.len())
+    at = end + 1
+    end
+}
+
+priv fn read_value(s: str, mut out: Vec<Value>, mut at: u64, depth: u64) -> u32 {
+    skip_space(s, mut at)
+    if at >= s.len() || depth > 64 { return NONE }
+    let me = out.len().to_u32()
+    let from = at
+    let c = s.byte(at)
+    if c == '"' {
+        let _ = skip_string(s, mut at)
+        out.push(Value { kind: .Text, from, to: std.num.min(at, s.len()) })
+        return me
+    }
+    if c == '{' || c == '[' {
+        let close: u8 = if c == '{' { '}' } else { ']' }
+        out.push(Value { kind: if c == '{' { .Object } else { .List }, from, to: from })
+        at += 1
+        let last = NONE
+        while true {
+            skip_space(s, mut at)
+            if at >= s.len() { return NONE }
+            if s.byte(at) == close { at += 1; break }
+            if s.byte(at) == ',' { at += 1; continue }
+            let key_from: u64 = 0
+            let key_to: u64 = 0
+            if c == '{' {
+                key_from = at + 1
+                key_to = skip_string(s, mut at)
+                skip_space(s, mut at)
+                if at >= s.len() || s.byte(at) != ':' { return NONE }
+                at += 1
+            }
+            let kid = read_value(s, mut out, mut at, depth + 1)
+            if kid == NONE { return NONE }
+            out[kid.to_u64()].key_from = key_from
+            out[kid.to_u64()].key_to = key_to
+            if last == NONE { out[me.to_u64()].first = kid } else { out[last.to_u64()].next = kid }
+            out[me.to_u64()].count += 1
+            last = kid
+        }
+        out[me.to_u64()].to = at
+        return me
+    }
+    while at < s.len() && s.byte(at) > ' ' && s.byte(at) != ',' && s.byte(at) != '}' && s.byte(at) != ']' { at += 1 }
+    if at == from { return NONE }
+    let kind: Kind = match c { 't' | 'f' => .Bool, 'n' => .Null, _ => .Number }
+    out.push(Value { kind, from, to: at })
+    me
+}
+
+fn Data.at(d: Data, v: u32) -> Value { d.values[v.to_u64()] }
+
+fn Data.field(d: Data, v: u32, name: str) -> u32 {
+    if d.at(v).kind != .Object { return NONE }
+    let kid = d.at(v).first
+    while kid != NONE {
+        let k = d.at(kid)
+        if d.json[k.key_from..k.key_to] == name { return kid }
+        kid = k.next
+    }
+    NONE
+}
+
+/// What a path such as `todo.title` stands for.
+@derive(Copy)
+enum Found { Missing, Node { value: u32 }, Count { n: u64 } }
+
+/// Looks a path up in the names of the loops around it, the innermost first, and then in the state.
+/// `length` is the number of items of a list, or of characters of a text.
+fn Data.look(d: Data, path: str, locals: [Local]) -> Found {
+    let at: u64 = 0
+    let now = NONE
+    while at <= path.len() {
+        let end = path.find_from(".", at) ?? path.len()
+        let name: view str = path[at..end]
+        if at == 0 {
+            now = d.field(0, name)
+            let i = locals.len()
+            while i > 0 {
+                i -= 1
+                if locals[i].name == name {
+                    if locals[i].is_index { return .Count(locals[i].index) }
+                    now = locals[i].value
+                    break
+                }
+            }
+        } else {
+            let next = d.field(now, name)
+            if next == NONE && name == "length" {
+                let v = d.at(now)
+                if v.kind == .List { return .Count(v.count.to_u64()) }
+                if v.kind == .Text { return .Count(count_chars(d.text(now))) }
+            }
+            now = next
+        }
+        if now == NONE { return .Missing }
+        at = end + 1
+    }
+    .Node(now)
+}
+
+priv fn count_chars(s: str) -> u64 {
+    let n: u64 = 0
+    for _c in s.chars() { n += 1 }
+    n
+}
+
+/// The value as text: strings without quotes, whole numbers without `.0`, and nothing for null.
+fn Data.text(d: Data, v: u32) -> str {
+    let x = d.at(v)
+    match x.kind {
+        .Text => {
+            let raw = d.json[x.from..x.to]
+            if raw.contains("\\") { std.json.decode<str>(raw) ?? "" } else { raw[1..raw.len() - 1].clone() }
+        }
+        .Number => {
+            let raw = d.json[x.from..x.to]
+            if raw.ends_with(".0") { raw[0..raw.len() - 2].clone() } else { raw.clone() }
+        }
+        .Null => "",
+        _ => d.json[x.from..x.to].clone(),
+    }
+}
+
+/// False for `false`, null, 0, empty text and empty lists.
+fn Data.truthy(d: Data, v: u32) -> bool {
+    let x = d.at(v)
+    match x.kind {
+        .Null => false,
+        .Bool => d.json.byte(x.from) == 't',
+        .Number => (std.num.parse_f64(d.json[x.from..x.to]) ?? 0.0) != 0.0,
+        .Text => x.to - x.from > 2,
+        .List => x.count > 0,
+        .Object => true,
+    }
+}
+
+/// The JSON text with the value `v` replaced by `text`, written as the kind of value that was
+/// there. `.None` if the text is not valid for it.
+fn Data.replace(d: Data, v: u32, text: str) -> Option<str> {
+    let x = d.at(v)
+    let new: str = match x.kind {
+        .Bool => if text == "true" { "true" } else { "false" },
+        .Number => {
+            let n = text.trim()
+            let ok = try { let _ = std.num.parse_f64(n)?; true } catch { _ => false }
+            // Rust-style extras such as `inf` are numbers for the parser but not for JSON.
+            if !ok || !(n.byte(0) == '-' || (n.byte(0) >= '0' && n.byte(0) <= '9')) { return .None }
+            tidy_number(n)
+        }
+        .Text | .Null => std.json.encode(text.clone()),
+        _ => return .None,
+    }
+    let out = d.json[0..x.from].clone()
+    out.push(new)
+    out.push(d.json[x.to..d.json.len()])
+    .Some(move out)
+}
+
+/// JSON refuses `1.` and `007`.
+priv fn tidy_number(n: str) -> str {
+    let minus = n.starts_with("-")
+    let from: u64 = if minus { 1 } else { 0 }
+    while from + 1 < n.len() && n.byte(from) == '0' && n.byte(from + 1) >= '0' && n.byte(from + 1) <= '9' { from += 1 }
+    let to = n.len()
+    if n.ends_with(".") { to -= 1 }
+    let out = if minus { "-" } else { "" }
+    out.push(n[from..to])
+    out
+}

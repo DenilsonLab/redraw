@@ -1,0 +1,57 @@
+namespace redraw_ui
+
+/// Tags as `div(p(text) br)`, to compare trees at a glance.
+priv fn outline(t: Template, at: u32) -> str {
+    let e = t.tags[at.to_u64()].clone()
+    if e.tag == "" { return "text" }
+    let inner: Vec<str> = [outline(t, k) for k in e.kids]
+    if inner.len() == 0 { return e.tag }
+    "${e.tag}(${std.text.join(inner, " ")})"
+}
+
+priv fn first_problem(html: str) -> str {
+    let t = Template.parse(html)
+    if t.problems.len() == 0 { "" } else { t.problems[0].text() }
+}
+
+test "the tree follows the tags, with or without html and body" {
+    assert outline(Template.parse("<div><p>Hi</p><br><img src=a.png/></div>x"), 0) == "html(body(div(p(text) br img) text))"
+    let whole = Template.parse("<!doctype html><html><head><title>T</title><style>p { }</style></head><body class=\"x\"><p>a</p><!-- <b> --></body></html>")
+    assert outline(whole, 0) == "html(body(p(text)))" && whole.styles.len() == 1 && whole.problems.len() == 0
+    assert whole.tags[1].attrs.len() == 1
+}
+
+test "holes, braces and entities" {
+    let t = Template.parse("<p>Hi {who.name}, {{x}} &lt;b&gt; &ntilde &#241;</p>")
+    let parts = t.tags[3].text.clone()
+    assert parts.len() == 3 && parts[1].is_hole && parts[1].text == "who.name"
+    assert parts[2].text == ", {x} <b> &ntilde ñ"
+}
+
+test "conditions" {
+    let r = Reader { src: "", out: Template { tags: [], styles: [], problems: [] } }
+    let .Some(c) = r.cond("!done && tab == 'home' && n >= 2", 0) else { assert false; return }
+    assert c.all && c.terms.len() == 3 && c.terms[0].op == .Falsy && c.terms[1].right == "home" && c.terms[2].op == .GreaterEqual
+    assert !c.terms[1].right_is_path && r.cond("a ==", 0).is_none() && r.cond("a b", 0).is_none()
+}
+
+test "mistakes say where they are and what to do" {
+    assert first_problem("<div>\n  <buton>x</buton></div>") == "2:3: Unknown tag <buton>. Did you mean \"button\"?"
+    assert first_problem("<p clas=\"a\">x</p>") == "1:4: Unknown attribute \"clas\" in <p>. Did you mean \"class\"?"
+    assert first_problem("<p>a") == "1:1: <p> is never closed. Add </p>."
+    assert first_problem("<div><p>a</div>") == "1:10: </div> arrives before </p>. Close <p> first."
+    assert first_problem("a</p>") == "1:2: </p> closes nothing."
+    assert first_problem("<p>{a b}</p>") == "1:4: \"{a b}\" is not a value. Write {name}, or {{ for a brace."
+    assert first_problem("<script>x()</script>").starts_with("1:1: <script> is not supported")
+    assert first_problem("<p onhover=\"x\">a</p>").contains("The events are onclick")
+}
+
+test "broken HTML never traps" {
+    let whole = "<div class=\"a\" x='{y}'>{a} &amp; <!-- c --><p if=\"n > 0\">ñ</p></div><style>p{}</style>"
+    for i in 0..whole.len() + 1 {
+        if whole.is_char_boundary(i) {
+            let _ = Template.parse(whole[0..i])
+            let _ = Template.parse(whole[i..whole.len()])
+        }
+    }
+}

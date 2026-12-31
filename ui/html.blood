@@ -1,0 +1,450 @@
+/// Reads HTML into a `Template`: a tree whose texts and attributes may have holes, `{path}`, that
+/// are filled in later with the state of the program.
+namespace redraw_ui
+
+/// A mistake in the HTML or the CSS. `line` and `col` start at 1.
+@derive(Eq, Show)
+pub struct Problem { pub line: u64, pub col: u64, pub message: str }
+
+/// `line:col: message`
+pub fn Problem.text(p: Problem) -> str { "${p.line}:${p.col}: ${p.message}" }
+
+/// A piece of a text: literal, or the path of a value.
+struct Part { text: str, is_hole: bool }
+
+@derive(Copy, Eq, Show)
+enum Op { Truthy, Falsy, Equal, Different, Less, LessEqual, Greater, GreaterEqual }
+
+/// One side of a comparison: a literal, or the path of a value.
+struct Term { left: str, op: Op, right: str, right_is_path: bool }
+
+/// Terms joined by `&&` (`all`) or by `||`.
+struct Cond { terms: Vec<Term>, all: bool }
+
+/// An attribute. With `cond`, it is a class that is there only while the condition holds.
+struct Attr { name: str, parts: Vec<Part>, cond: Option<Cond> = .None }
+
+/// `each="item, index in path"`
+struct Each { item: str, index: str, path: str }
+
+/// `tag` is empty for a text.
+struct Tag {
+    tag: str
+    kids: Vec<u32> = []
+    attrs: Vec<Attr> = []
+    text: Vec<Part> = []
+    shown_if: Option<Cond> = .None
+    each: Option<Each> = .None
+    key: str = ""
+    line: u64 = 0
+    col: u64 = 0
+}
+
+/// A `<style>` and the place where its text starts.
+struct StyleBlock { css: str, line: u64, col: u64 }
+
+/// `tags[0]` is `html` and `tags[1]` is `body`, written or not.
+struct Template { tags: Vec<Tag>, styles: Vec<StyleBlock>, problems: Vec<Problem> }
+
+priv const HTML: u32 = 0
+priv const BODY: u32 = 1
+
+priv const TAGS: str = " html head body title style div span p h1 h2 h3 h4 h5 h6 a b strong i em u s small code pre kbd br hr img button input textarea select option label form fieldset legend progress ul ol li table thead tbody tfoot tr th td section article header footer main nav aside dialog "
+priv const EMPTY_TAGS: str = " br hr img input "
+priv const ATTRS: str = " id class style title hidden if each key onclick oninput onchange onsubmit tabindex shortcut autofocus type name value placeholder checked disabled readonly min max step maxlength bind selected for src alt width height href open rows cols colspan lang charset "
+
+/// Whether `word` is in a list written as ` one two three `.
+priv fn listed(list: str, word: str) -> bool { word.len() > 0 && !word.contains(" ") && list.contains(" $word ") }
+
+/// The word of the list most like `word`, as ` Did you mean "x"?`, or nothing.
+priv fn hint(list: str, word: str) -> str {
+    let best = ""
+    let least: u64 = if word.len() < 5 { 2 } else { 3 }
+    for w in list.split(" ") {
+        if w.len() == 0 { continue }
+        let d = distance(w, word)
+        if d < least { least = d; best = w.clone() }
+    }
+    if best.len() == 0 { "" } else { " Did you mean \"$best\"?" }
+}
+
+/// How many letters to change, add or remove to turn one word into the other.
+priv fn distance(a: str, b: str) -> u64 {
+    let row: Vec<u64> = [i for i in 0..b.len() + 1]
+    for i in 0..a.len() {
+        let corner = row[0]
+        row[0] = i + 1
+        for j in 0..b.len() {
+            let up = row[j + 1]
+            let swap = if a.byte(i) == b.byte(j) { corner } else { corner + 1 }
+            row[j + 1] = std.num.min(swap, std.num.min(up, row[j]) + 1)
+            corner = up
+        }
+    }
+    row[b.len()]
+}
+
+struct Reader { src: str, at: u64 = 0, out: Template }
+
+fn Reader.problem(mut r: Reader, at: u64, move message: str) {
+    let (line, col) = place(r.src, at)
+    // One mistake often causes many: the first ones are the useful ones.
+    if r.out.problems.len() < 20 { r.out.problems.push(Problem { line, col, message }) }
+}
+
+/// Line and column of a position, from 1.
+priv fn place(src: str, at: u64) -> (u64, u64) {
+    let line: u64 = 1
+    let start: u64 = 0
+    for i in 0..std.num.min(at, src.len()) {
+        if src.byte(i) == '\n' { line += 1; start = i + 1 }
+    }
+    (line, at - start + 1)
+}
+
+priv fn is_name(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == ':'
+}
+
+fn Reader.name(mut r: Reader) -> str {
+    let from = r.at
+    while r.at < r.src.len() && is_name(r.src.byte(r.at)) { r.at += 1 }
+    let raw = r.src[from..r.at].clone()
+    std.text.ascii_lower_str(raw)
+}
+
+fn Template.parse(src: str) -> Template {
+    let r = Reader { src: src.clone(), out: Template { tags: [], styles: [], problems: [] } }
+    r.out.tags.push(Tag { tag: "html", kids: [BODY] })
+    r.out.tags.push(Tag { tag: "body" })
+    // The open elements, the innermost last.
+    let open: Vec<u32> = [HTML, BODY]
+    let len = src.len()
+    while r.at < len {
+        if src.byte(r.at) != '<' {
+            let from = r.at
+            while r.at < len && src.byte(r.at) != '<' { r.at += 1 }
+            r.add_text(open[open.len() - 1], from, r.at)
+            continue
+        }
+        let start = r.at
+        if src[start..len].starts_with("<!--") {
+            r.at = (src.find_from("-->", start) ?? len - 3) + 3
+            continue
+        }
+        if src[start..len].starts_with("<!") {
+            r.at = (src.find_from(">", start) ?? len - 1) + 1
+            continue
+        }
+        r.at += 1
+        if r.at < len && src.byte(r.at) == '/' {
+            r.at += 1
+            let name = r.name()
+            r.at = (src.find_from(">", r.at) ?? len - 1) + 1
+            r.close(mut open, name, start)
+            continue
+        }
+        let name = r.name()
+        if name.len() == 0 {
+            r.problem(start, "This \"<\" does not start a tag. Write &lt; to show it.")
+            continue
+        }
+        r.element(mut open, name, start)
+    }
+    while open.len() > 2 {
+        let t = open[open.len() - 1]
+        let _ = open.pop() ?? HTML
+        let name = r.out.tags[t.to_u64()].tag.clone()
+        let Tag { line, col, .. } = r.out.tags[t.to_u64()].clone()
+        r.out.problems.push(Problem { line, col, message: "<$name> is never closed. Add </$name>." })
+    }
+    let Reader { out, .. } = move r
+    move out
+}
+
+fn Reader.close(mut r: Reader, mut open: Vec<u32>, name: str, start: u64) {
+    if name == "html" || name == "body" || name == "head" || listed(EMPTY_TAGS, name) { return }
+    let last = open[open.len() - 1]
+    let expected = r.out.tags[last.to_u64()].tag.clone()
+    if expected == name && open.len() > 2 {
+        open.truncate(open.len() - 1)
+        return
+    }
+    // Skips over elements that were left open, if this closes one further out.
+    let i = open.len()
+    while i > 2 {
+        i -= 1
+        if r.out.tags[open[i].to_u64()].tag == name {
+            r.problem(start, "</$name> arrives before </$expected>. Close <$expected> first.")
+            open.truncate(i)
+            return
+        }
+    }
+    r.problem(start, "</$name> closes nothing.")
+}
+
+/// Reads an element from after its name.
+fn Reader.element(mut r: Reader, mut open: Vec<u32>, name: str, start: u64) {
+    let (line, col) = place(r.src, start)
+    let e = Tag { tag: name.clone(), line, col }
+    let closed = r.attributes(mut e)
+    if name == "script" {
+        r.problem(start, "<script> is not supported: the logic lives in your Blood function. Use onclick=\"name\".")
+        let _ = r.raw("script")
+        return
+    }
+    if name == "style" || name == "title" {
+        let from = r.at
+        let text = r.raw(name)
+        if name == "style" {
+            let (line, col) = place(r.src, from)
+            r.out.styles.push(StyleBlock { css: move text, line, col })
+        }
+        return
+    }
+    if name == "meta" { return }
+    if name == "link" {
+        r.problem(start, "<link> is not supported. Put the CSS in a <style> or in Window.css.")
+        return
+    }
+    if name == "head" { return }
+    if name == "html" || name == "body" {
+        let at: u64 = if name == "html" { 0 } else { 1 }
+        for a in move e.attrs { r.out.tags[at].attrs.push(move a) }
+        return
+    }
+    if !listed(TAGS, name) {
+        r.problem(start, "Unknown tag <$name>.${hint(TAGS, name)}")
+    }
+    let me = r.out.tags.len().to_u32()
+    r.out.tags[open[open.len() - 1].to_u64()].kids.push(me)
+    r.out.tags.push(move e)
+    if !closed && !listed(EMPTY_TAGS, name) { open.push(me) }
+}
+
+/// The text up to the closing tag, as is.
+fn Reader.raw(mut r: Reader, name: str) -> str {
+    let end = r.src.find_from("</$name", r.at) ?? r.src.len()
+    let text = r.src[r.at..end].clone()
+    r.at = std.num.min((r.src.find_from(">", end) ?? r.src.len()) + 1, r.src.len())
+    text
+}
+
+/// Reads the attributes and the `>`. True if the tag closes itself, as in `<div/>`.
+fn Reader.attributes(mut r: Reader, mut e: Tag) -> bool {
+    let len = r.src.len()
+    while true {
+        while r.at < len && r.src.byte(r.at) <= ' ' { r.at += 1 }
+        if r.at >= len {
+            r.problem(len, "<${e.tag}> needs a \">\".")
+            return true
+        }
+        let c = r.src.byte(r.at)
+        if c == '>' { r.at += 1; return false }
+        if c == '/' { r.at += 1; if r.at < len && r.src.byte(r.at) == '>' { r.at += 1; return true }; continue }
+        let start = r.at
+        let name = r.name()
+        if name.len() == 0 {
+            r.problem(start, "Unexpected character in <${e.tag}>.")
+            r.at += 1
+            while r.at < len && (r.src.byte(r.at) & 0xc0) == 0x80 { r.at += 1 }
+            continue
+        }
+        while r.at < len && r.src.byte(r.at) <= ' ' { r.at += 1 }
+        let value = ""
+        let has_value = false
+        if r.at < len && r.src.byte(r.at) == '=' {
+            has_value = true
+            r.at += 1
+            while r.at < len && r.src.byte(r.at) <= ' ' { r.at += 1 }
+            let quote: u8 = if r.at < len { r.src.byte(r.at) } else { 0 }
+            if quote == '"' || quote == '\'' {
+                let from = r.at + 1
+                let q = if quote == '"' { "\"" } else { "'" }
+                let end = r.src.find_from(q, from) ?? len
+                if end == len { r.problem(start, "The value of \"$name\" needs a closing quote.") }
+                value = r.src[from..end].clone()
+                r.at = std.num.min(end + 1, len)
+            } else {
+                let from = r.at
+                while r.at < len && r.src.byte(r.at) > ' ' && r.src.byte(r.at) != '>' { r.at += 1 }
+                value = r.src[from..r.at].clone()
+            }
+        }
+        r.attribute(mut e, name, value, has_value, start)
+    }
+    false
+}
+
+fn Reader.attribute(mut r: Reader, mut e: Tag, name: str, value: str, has_value: bool, start: u64) {
+    if name == "if" {
+        e.shown_if = r.cond(value, start)
+        return
+    }
+    if name.starts_with("class:") {
+        let cond = r.cond(value, start)
+        e.attrs.push(Attr { name: "class", parts: [Part { text: name[6..name.len()].clone(), is_hole: false }], cond: move cond })
+        return
+    }
+    if name == "each" {
+        let halves = value.split(" in ")
+        if halves.len() != 2 {
+            r.problem(start, "Write each=\"item in list\" or each=\"item, index in list\".")
+            return
+        }
+        let names = halves[0].split(",")
+        let path = halves[1].trim()
+        if !is_path(path) { r.problem(start, "\"$path\" is not the path of a list.") }
+        e.each = .Some(Each { item: names[0].trim(), index: if names.len() > 1 { names[1].trim() } else { "" }, path: move path })
+        return
+    }
+    if name == "key" { e.key = unhole(value); return }
+    if !listed(ATTRS, name) && !name.starts_with("aria-") && !name.starts_with("data-") && name != "role" {
+        let help = if name.starts_with("on") { " The events are onclick, oninput, onchange and onsubmit." } else { hint(ATTRS, name) }
+        r.problem(start, "Unknown attribute \"$name\" in <${e.tag}>.$help")
+        return
+    }
+    if name == "bind" {
+        let path = unhole(value)
+        if !is_path(path) { r.problem(start, "\"$path\" is not the path of a value.") }
+        e.attrs.push(Attr { name: "bind", parts: [Part { text: move path, is_hole: false }] })
+        return
+    }
+    // An attribute without a value, such as `disabled`, is on.
+    let parts: Vec<Part> = if has_value { r.parts(value, start) } else { [Part { text: "true", is_hole: false }] }
+    e.attrs.push(Attr { name: name.clone(), parts: move parts })
+}
+
+/// `{path}` is accepted where only a path makes sense.
+priv fn unhole(value: str) -> str {
+    let v = value.trim()
+    if v.starts_with("{") && v.ends_with("}") { v[1..v.len() - 1].trim() } else { v }
+}
+
+priv fn is_path(s: str) -> bool {
+    if s.len() == 0 || s.starts_with(".") || s.ends_with(".") || s.contains("..") { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !(is_name(c) && c != '-' && c != ':') && c != '.' { return false }
+    }
+    true
+}
+
+fn Reader.add_text(mut r: Reader, parent: u32, from: u64, to: u64) {
+    let raw = r.src[from..to].clone()
+    let tag = r.out.tags[parent.to_u64()].tag.clone()
+    if raw.trim().len() == 0 && (parent < 2 || raw.contains("\n")) && tag != "pre" { return }
+    let parts = r.parts(raw, from)
+    let (line, col) = place(r.src, from)
+    let me = r.out.tags.len().to_u32()
+    r.out.tags[parent.to_u64()].kids.push(me)
+    r.out.tags.push(Tag { tag: "", text: move parts, line, col })
+}
+
+/// Splits a text into literals and holes. `{{` and `}}` are literal braces.
+fn Reader.parts(mut r: Reader, raw: str, start: u64) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let lit = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < raw.len() {
+        let c = raw.byte(i)
+        let doubled = i + 1 < raw.len() && raw.byte(i + 1) == c
+        if (c == '{' || c == '}') && doubled {
+            lit.push_byte(c)
+            i += 2
+        } else if c == '{' {
+            let end = raw.find_from("}", i) ?? raw.len()
+            let path = raw[i + 1..end].trim()
+            if end == raw.len() || !is_path(path) {
+                r.problem(start + i, "\"{$path}\" is not a value. Write {name}, or {{ for a brace.")
+                return out
+            }
+            if lit.len() > 0 {
+                out.push(Part { text: lit.to_str() ?? "", is_hole: false })
+                lit.clear()
+            }
+            out.push(Part { text: move path, is_hole: true })
+            i = end + 1
+        } else if c == '&' {
+            let end = raw.find_from(";", i) ?? raw.len()
+            let name: view str = if end < raw.len() && end - i < 12 { raw[i + 1..end] } else { raw[0..0] }
+            let char = entity(name)
+            if char == 0 {
+                lit.push_byte(c)
+                i += 1
+            } else {
+                let _ = lit.push_scalar(char)
+                i = end + 1
+            }
+        } else {
+            lit.push_byte(c)
+            i += 1
+        }
+    }
+    if lit.len() > 0 { out.push(Part { text: lit.to_str() ?? "", is_hole: false }) }
+    out
+}
+
+priv fn entity(name: str) -> u32 {
+    if name.starts_with("#x") {
+        let n: u32 = 0
+        for i in 2..name.len() {
+            let c = name.byte(i)
+            let digit: u8 = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { return 0 }
+            n = (n & 0xfffff) * 16 + digit.to_u32()
+        }
+        return n
+    }
+    if name.starts_with("#") {
+        let n = std.num.parse_u64(name[1..name.len()]) ?? 0
+        return if n < 0x110000 { n.to_u32() } else { 0 }
+    }
+    match name {
+        "amp" => '&', "lt" => '<', "gt" => '>', "quot" => '"', "apos" => '\'',
+        "nbsp" => 0xa0, "copy" => 0xa9, "laquo" => 0xab, "raquo" => 0xbb, "middot" => 0xb7, "times" => 0xd7,
+        "ndash" => 0x2013, "mdash" => 0x2014, "bull" => 0x2022, "hellip" => 0x2026, "euro" => 0x20ac,
+        "larr" => 0x2190, "uarr" => 0x2191, "rarr" => 0x2192, "darr" => 0x2193, "check" => 0x2713,
+        _ => 0,
+    }
+}
+
+/// Reads a condition such as `done`, `!done`, `tab == 'home'` or `n > 0 && ready`.
+fn Reader.cond(mut r: Reader, raw: str, start: u64) -> Option<Cond> {
+    let text = unhole(raw)
+    let all = !text.contains("||")
+    if !all && text.contains("&&") {
+        r.problem(start, "Use only && or only || in a condition.")
+        return .None
+    }
+    let out = Cond { terms: [], all }
+    for piece in text.split(if all { "&&" } else { "||" }) {
+        let t = piece.trim()
+        let found = false
+        // The two-letter signs go first: `<=` contains `<`.
+        for sign in ["==", "!=", "<=", ">=", "<", ">"] {
+            let at = t.find(sign) ?? t.len()
+            if at == t.len() || found { continue }
+            found = true
+            let left = t[0..at].trim()
+            let right = t[at + sign.len()..t.len()].trim()
+            let op: Op = match sign { "==" => .Equal, "!=" => .Different, "<=" => .LessEqual, ">=" => .GreaterEqual, "<" => .Less, _ => .Greater }
+            let quoted = right.len() >= 2 && (right.byte(0) == '\'' || right.byte(0) == '"') && right.byte(right.len() - 1) == right.byte(0)
+            let is_literal = quoted || right == "true" || right == "false" || (try { let _ = std.num.parse_f64(right)?; true } catch { _ => false })
+            if !is_path(left) || !(is_literal || is_path(right)) {
+                r.problem(start, "\"$t\" is not a condition. Write name == 'text' or name > 0.")
+                return .None
+            }
+            if quoted { right = right[1..right.len() - 1].clone() }
+            out.terms.push(Term { left: move left, op, right: move right, right_is_path: !is_literal })
+        }
+        if found { continue }
+        let no = t.starts_with("!")
+        let path = if no { t[1..t.len()].trim() } else { t.clone() }
+        if !is_path(path) {
+            r.problem(start, "\"$t\" is not a condition. Write name, !name or name == 'text'.")
+            return .None
+        }
+        out.terms.push(Term { left: move path, op: if no { .Falsy } else { .Truthy }, right: "", right_is_path: false })
+    }
+    .Some(move out)
+}
