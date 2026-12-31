@@ -1,4 +1,4 @@
-/// Scenes drawn with either renderer. `bench/run.mjs` times them; the tests compare their pixels.
+/// Scenes drawn with either renderer. `bench/drawing/run.mjs` times them; the tests compare their pixels.
 namespace bench
 
 const CLEAR: u32 = 0

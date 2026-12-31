@@ -2,7 +2,7 @@
 
 [English](README.md) · **Español**
 
-Ventanas de escritorio para [Blood](https://blood-lang.org), descritas con HTML y CSS. Sin navegador, sin JavaScript y sin otras librerías: los lectores de HTML y CSS, la colocación, las letras, el dibujo y la conexión con la pantalla son código Blood de esta carpeta y de [`redraw`](../README.es.md).
+Redraw UI es la parte de escritorio de [Redraw](../README.es.md). Ventanas de escritorio para [Blood](https://blood-lang.org), descritas con HTML y CSS. Sin navegador, sin JavaScript y sin otras librerías: los lectores de HTML y CSS, la colocación, las letras, el dibujo y la conexión con la pantalla son código Blood de esta carpeta y de [`redraw`](../redraw/README.es.md).
 
 ![Un programa de inventario con menú lateral, cifras, buscador y tabla](../docs/ui-inventory.png)
 
@@ -65,11 +65,11 @@ Dale `GUIDE.md`, y `COMPONENTS.md` si necesita pestañas, menús o un calendario
 
 | | |
 |---|---|
-| [`counter`](../demos/counter/main.blood) | El programa más pequeño |
-| [`todo`](../demos/todo/main.blood) | Una lista de tareas que se guarda en un archivo |
-| [`inventory`](../demos/inventory/main.blood) | Una tabla con buscador, un formulario con comprobaciones, ajustes y tema oscuro |
-| [`gallery`](../demos/gallery/main.blood) | Todos los controles y componentes, en claro y oscuro |
-| [`speed`](../demos/speed/main.blood) | Las medidas de abajo |
+| [`counter`](../examples/desktop/counter/main.blood) | El programa más pequeño |
+| [`todo`](../examples/desktop/todo/main.blood) | Una lista de tareas que se guarda en un archivo |
+| [`inventory`](../examples/desktop/inventory/main.blood) | Una tabla con buscador, un formulario con comprobaciones, ajustes y tema oscuro |
+| [`gallery`](../examples/desktop/gallery/main.blood) | Todos los controles y componentes, en claro y oscuro |
+| [`speed`](../bench/ui/main.blood) | Las medidas de abajo |
 
 ```bash
 blood run inventory.main --release

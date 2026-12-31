@@ -6,7 +6,7 @@ The controls of HTML come ready: see "Elements" in [GUIDE.md](GUIDE.md). These a
 2. Fields for the state, which go in the struct.
 3. Lines for the `match e.name` of `on`, and any function they need.
 
-They use the variables of the theme, so they work in light and dark. All of them run in [`demos/gallery`](../demos/gallery/main.blood), and a test checks that this page and that program say the same.
+They use the variables of the theme, so they work in light and dark. All of them run in [`examples/desktop/gallery`](../examples/desktop/gallery/main.blood), and a test checks that this page and that program say the same.
 
 | Controls | Components |
 |---|---|

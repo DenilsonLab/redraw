@@ -2,7 +2,7 @@
 
 **English** · [Español](README.es.md)
 
-Desktop windows for [Blood](https://blood-lang.org), described with HTML and CSS. No browser, no JavaScript and no other libraries: the HTML and CSS readers, the layout, the fonts, the drawing and the connection to the screen are all Blood code in this folder and in [`redraw`](../README.md).
+Redraw UI is the desktop part of [Redraw](../README.md). Desktop windows for [Blood](https://blood-lang.org), described with HTML and CSS. No browser, no JavaScript and no other libraries: the HTML and CSS readers, the layout, the fonts, the drawing and the connection to the screen are all Blood code in this folder and in [`redraw`](../redraw/README.md).
 
 ![A stock manager with a side bar, figures, a search box and a table](../docs/ui-inventory.png)
 
@@ -65,11 +65,11 @@ Give it `GUIDE.md`, and `COMPONENTS.md` if it needs tabs, menus or a calendar. B
 
 | | |
 |---|---|
-| [`counter`](../demos/counter/main.blood) | The smallest program |
-| [`todo`](../demos/todo/main.blood) | A to-do list saved in a file |
-| [`inventory`](../demos/inventory/main.blood) | A table with search, a form with checks, settings and a dark theme |
-| [`gallery`](../demos/gallery/main.blood) | Every control and component, in light and dark |
-| [`speed`](../demos/speed/main.blood) | The measurements below |
+| [`counter`](../examples/desktop/counter/main.blood) | The smallest program |
+| [`todo`](../examples/desktop/todo/main.blood) | A to-do list saved in a file |
+| [`inventory`](../examples/desktop/inventory/main.blood) | A table with search, a form with checks, settings and a dark theme |
+| [`gallery`](../examples/desktop/gallery/main.blood) | Every control and component, in light and dark |
+| [`speed`](../bench/ui/main.blood) | The measurements below |
 
 ```bash
 blood run inventory.main --release

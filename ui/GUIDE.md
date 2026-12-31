@@ -88,7 +88,7 @@ test "adding and removing" {
 
 ### Saving to a file
 
-Keep `on` free of files, so tests can call it, and wrap it for the window. This works with the program above, and `demos/todo` does the same:
+Keep `on` free of files, so tests can call it, and wrap it for the window. This works with the program above, and `examples/desktop/todo` does the same:
 
 ```blood
 fn load() -> App needs { std.sys.Fs } {

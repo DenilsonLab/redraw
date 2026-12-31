@@ -4,11 +4,11 @@
 
 Lee el código en este orden:
 
-1. `naive/naive.blood`: la forma más simple de dibujar cada figura. Empieza aquí.
+1. `bench/naive/naive.blood`: la forma más simple de dibujar cada figura. Empieza aquí.
 2. `redraw/redraw.blood`: las mismas figuras, optimizadas. Compara las dos versiones de `circle`.
-3. `redraw/redraw_tests.blood` y `bench/bench_tests.blood`: cómo se prueban.
-4. `bricks/bricks.blood` y `bricks/web.blood`: un juego pequeño y su conexión con la página.
-5. `storm/storm.blood` y `storm/art.blood`: un juego más grande.
+3. `redraw/redraw_tests.blood` y `bench/drawing/bench_tests.blood`: cómo se prueban.
+4. `examples/games/bricks/bricks.blood` y `examples/games/bricks/web.blood`: un juego pequeño y su conexión con la página.
+5. `examples/games/storm/storm.blood` y `examples/games/storm/art.blood`: un juego más grande.
 6. `redraw/text.blood` y `redraw/threads.blood`: la fuente, y cómo se elige la cantidad de hilos.
 
 ## Cómo llega un fotograma a la pantalla
@@ -39,7 +39,7 @@ La velocidad del juego no depende de la pantalla: si es lenta, se dan varios pas
 3. **`redraw.triangle`:** rellena un triángulo fila por fila con `span`. Es la base del dibujo en 3D.
 4. **`redraw.sprite_flip_y`:** dibuja un sprite de cabeza. Escribe primero la versión simple en `naive` y luego compara ambas en `bench`.
 5. **Ladrillos más duros:** haz que algunos resistan dos golpes. El `u64` que guarda los ladrillos usa un bit para cada uno, así que necesitarás otra forma de guardarlos.
-6. **Prueba de carga:** sube los límites de `storm.blood` (y los de `web/storm.template.html`) hasta que un fotograma tarde 16 ms en tu máquina.
+6. **Prueba de carga:** sube los límites de `storm.blood` (y los de `examples/games/storm/page.html`) hasta que un fotograma tarde 16 ms en tu máquina.
 7. **Un tercer juego:** crea Snake o Pong con `redraw`, sin cambiar la librería solo para ese juego.
 
 Ejecuta `blood test` después de cada cambio. `blood guide` abre la guía del lenguaje en la terminal.

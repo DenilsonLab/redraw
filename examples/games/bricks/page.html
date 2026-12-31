@@ -18,7 +18,8 @@ a{color:#f9c846}
 <canvas id="c" width="320" height="240" tabindex="0" aria-label="Brick-breaking game"></canvas>
 <p id="msg" role="status">Loading…</p>
 <p>Drag to move the paddle, or use the arrow keys and space.</p>
-<p>Drawn by Redraw, a small software renderer written from scratch in Blood and compiled to WebAssembly. <a href="storm.html">Play Redraw Storm</a>, the demo with thousands of moving things.</p>
+<p>Drawn by Redraw, a small software renderer written from scratch in Blood and compiled to WebAssembly.</p>
+<p><a href="index.html">All the games, and about Redraw</a></p>
 </main><script>{
 const msg=document.getElementById('msg'),c=document.getElementById('c'),ctx=c.getContext('2d');
 const bytes=Uint8Array.from(atob('__WASM__'),x=>x.charCodeAt(0));

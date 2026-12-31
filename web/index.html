@@ -1,58 +1,49 @@
-<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8">
-<title>Blood Bricks</title>
-<meta name="claude:search" content="A brick-breaking game with a paddle and ball, played by touch, mouse or keyboard. Its graphics come from Redraw, a small 2D library written in the Blood programming language and compiled to WebAssembly. Dark background with colorful pixel-style bricks.">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Redraw: games and desktop programs drawn by the processor</title>
+<meta name="description" content="Four games to play in the browser and a library for desktop programs, all drawn by Redraw, a small 2D engine written from scratch in Blood.">
 <style>
-*{box-sizing:border-box}
-body{margin:0;min-height:100vh;background:#10131e;color:#eef0f5;color-scheme:dark;font:16px/1.5 system-ui,sans-serif;display:grid;place-content:center;justify-items:center;padding:16px}
-main{width:min(94vw,calc((100vh - 190px)*4/3),900px);min-width:280px}
-h1{font-size:32px;line-height:1.05;margin:0 0 12px}
-canvas{display:block;width:100%;aspect-ratio:4/3;image-rendering:pixelated;border:2px solid #3c4258;border-radius:6px;touch-action:none;cursor:pointer}
-canvas:focus-visible{outline:3px solid #f9c846;outline-offset:3px}
-#msg{min-height:1.5em;margin:12px 0 0;font-weight:600;color:#f9c846}
-p{margin:4px 0 0}
-a{color:#f9c846}
-</style></head><body><main>
-<h1>Blood Bricks</h1>
-<canvas id="c" width="320" height="240" tabindex="0" aria-label="Brick-breaking game"></canvas>
-<p id="msg" role="status">Loading…</p>
-<p>Drag to move the paddle, or use the arrow keys and space.</p>
-<p>Drawn by Redraw, a small software renderer written from scratch in Blood and compiled to WebAssembly. <a href="storm.html">Play Redraw Storm</a>, the demo with thousands of moving things.</p>
-</main><script>{
-const msg=document.getElementById('msg'),c=document.getElementById('c'),ctx=c.getContext('2d');
-const bytes=Uint8Array.from(atob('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'),x=>x.charCodeAt(0));
-const TXT=['Tap to launch the ball','','Game over. Tap to play again','You won! Tap to play again'];
-WebAssembly.instantiate(bytes,{}).then(({instance})=>{
-  const e=instance.exports, N=320*240, STATE=40;
-  if(e.__wasm_call_ctors)e.__wasm_call_ctors();
-  const st=e.blood_alloc(STATE,16)>>>0, px=e.blood_alloc(N*4,16)>>>0;
-  if(!st||!px)throw Error('out of memory');
-  e.bricks_reset(st);
-  const keys={};let target=null,fire=0,last=performance.now(),acc=0,shown=-1;
-  const paddle=()=>new DataView(e.memory.buffer).getFloat32(st+24,true);
-  const aim=v=>{const r=c.getBoundingClientRect();target=(v.clientX-r.left)/r.width*320};
-  c.addEventListener('pointerdown',v=>{c.setPointerCapture(v.pointerId);aim(v);fire=1});
-  c.addEventListener('pointermove',aim);
-  addEventListener('keydown',v=>{if(['ArrowLeft','ArrowRight',' '].includes(v.key)){v.preventDefault();target=null;if(v.key===' '){if(!v.repeat)fire=1}else keys[v.key]=1}});
-  addEventListener('keyup',v=>{keys[v.key]=0});
-  addEventListener('blur',()=>{keys.ArrowLeft=keys.ArrowRight=0});
-  const loop=now=>{
-    // Screens near 60 Hz get exactly one step per refresh, so small timing errors don't show.
-    let dt=now-last;last=now;if(Math.abs(dt-1000/60)<2)dt=1000/60;
-    acc=Math.min(acc+dt,100);
-    while(acc>=1000/60-1e-6){
-      acc-=1000/60;
-      let dir=(keys.ArrowRight?1:0)-(keys.ArrowLeft?1:0);
-      if(target!==null){const d=target-paddle();dir=Math.abs(d)<3?0:Math.sign(d)}
-      e.bricks_step(st,dir,fire);fire=0;
-    }
-    e.bricks_draw(st,px,N);
-    // Recreate the view each time: memory.grow invalidates old ones.
-    ctx.putImageData(new ImageData(new Uint8ClampedArray(e.memory.buffer,px,N*4),320,240),0,0);
-    const p=e.bricks_phase(st);if(p!==shown){shown=p;msg.textContent=TXT[p]}
-    requestAnimationFrame(loop);
-  };
-  requestAnimationFrame(loop);
-}).catch(x=>{msg.textContent='Could not start the game: '+x.message});
-}</script></body></html>
+:root { color-scheme: dark; --page: #10131e; --line: #3c4258; --ink: #eef0f5; --soft: #a9afc3; --accent: #f9c846; }
+* { box-sizing: border-box; }
+body { margin: 0 auto; max-width: 976px; padding: 32px 16px 48px; background: var(--page); color: var(--ink); font: 16px/1.5 system-ui, sans-serif; }
+h1 { margin: 0 0 8px; font-size: 32px; line-height: 1.05; }
+h2 { margin: 40px 0 12px; font-size: 22px; line-height: 1.2; }
+p { margin: 0 0 12px; max-width: 65ch; }
+a { color: var(--accent); }
+ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 24px; margin: 0; padding: 0; list-style: none; }
+li a { display: block; }
+li span { color: var(--soft); }
+img { display: block; width: 100%; height: auto; margin: 0 0 8px; border: 2px solid var(--line); border-radius: 6px; }
+li img { aspect-ratio: 16 / 9; object-fit: cover; object-position: top; }
+li a:hover img { border-color: var(--accent); }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+</style>
+</head>
+<body>
+<main>
+<h1>Redraw</h1>
+<p>A small 2D engine written from scratch in Blood that draws with the processor, without the GPU. These games and the desktop programs below all draw with it.</p>
+<h2>Play</h2>
+<ul>
+<li><a href="storm.html"><img src="../docs/storm.png" width="978" height="551" alt="">
+<strong>Redraw Storm</strong></a><span>Dodge thousands of enemies. Shows the time of each frame.</span></li>
+<li><a href="bricks.html"><img src="../docs/screenshot.png" width="716" height="537" alt="">
+<strong>Blood Bricks</strong></a><span>Break the bricks with a ball and a paddle.</span></li>
+<li><a href="../js/examples/cave.html"><img src="../docs/cave.png" width="942" height="566" alt="">
+<strong>Crystal Cave</strong></a><span>Jump and swim for the crystals. Made in JavaScript.</span></li>
+<li><a href="../js/examples/fireflies.html"><img src="../docs/fireflies.png" width="942" height="531" alt="">
+<strong>Fireflies</strong></a><span>Find your way through a dark forest. Made in JavaScript.</span></li>
+</ul>
+<h2>Desktop programs</h2>
+<p>Redraw UI opens windows on Linux and Windows from Blood, with HTML and CSS and no browser inside.</p>
+<img src="../docs/ui-inventory.png" width="860" height="580" alt="A stock manager with a side bar, figures, a search box and a table">
+<h2>Make your own</h2>
+<p><a href="https://github.com/DenilsonLab/redraw/tree/main/ui">Desktop programs in Blood</a><br>
+<a href="https://github.com/DenilsonLab/redraw/tree/main/js">Games in JavaScript</a><br>
+<a href="https://github.com/DenilsonLab/redraw">The engine and all the code</a></p>
+</main>
+</body>
+</html>

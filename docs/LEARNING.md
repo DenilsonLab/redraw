@@ -4,11 +4,11 @@
 
 Read the code in this order:
 
-1. `naive/naive.blood`: the simplest way to draw each shape. Start here.
+1. `bench/naive/naive.blood`: the simplest way to draw each shape. Start here.
 2. `redraw/redraw.blood`: the same shapes, optimized. Compare the two versions of `circle`.
-3. `redraw/redraw_tests.blood` and `bench/bench_tests.blood`: how to test them.
-4. `bricks/bricks.blood` and `bricks/web.blood`: a small game and its link with the page.
-5. `storm/storm.blood` and `storm/art.blood`: a larger game.
+3. `redraw/redraw_tests.blood` and `bench/drawing/bench_tests.blood`: how to test them.
+4. `examples/games/bricks/bricks.blood` and `examples/games/bricks/web.blood`: a small game and its link with the page.
+5. `examples/games/storm/storm.blood` and `examples/games/storm/art.blood`: a larger game.
 6. `redraw/text.blood` and `redraw/threads.blood`: the font, and how the number of threads is chosen.
 
 ## How a frame reaches the screen
@@ -39,7 +39,7 @@ The speed of the game doesn't depend on the screen: a slow screen gets several s
 3. **`redraw.triangle`:** fill a triangle row by row with `span`. This is the basis of 3D rendering.
 4. **`redraw.sprite_flip_y`:** draw a sprite upside down. Write the simple version in `naive` first, then compare both in `bench`.
 5. **Tougher bricks:** make some take two hits. The `u64` that stores the bricks holds one bit each, so you will need another way to store them.
-6. **Load test:** raise the limits in `storm.blood` (and in `web/storm.template.html`) until a frame takes 16 ms on your machine.
+6. **Load test:** raise the limits in `storm.blood` (and in `examples/games/storm/page.html`) until a frame takes 16 ms on your machine.
 7. **A third game:** build Snake or Pong with `redraw`, without changing the library for that game alone.
 
 Run `blood test` after each change. `blood guide` opens the language guide in the terminal.

@@ -426,7 +426,7 @@ test "the calendar" {
 test "COMPONENTS.md says the same as this program" {
     provide { std.sys.SystemFs } {
         let own: Set<str> = Set.new()
-        for line in std.sys.Fs.read_text("demos/gallery/main.blood")?.split("\n") { own.insert(line.trim().clone()) }
+        for line in std.sys.Fs.read_text("examples/desktop/gallery/main.blood")?.split("\n") { own.insert(line.trim().clone()) }
         let code = false
         let seen: u64 = 0
         for line in std.sys.Fs.read_text("ui/COMPONENTS.md")?.split("\n") {
