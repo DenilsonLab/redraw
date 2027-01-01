@@ -104,7 +104,7 @@ Una lista de 1000 filas, cada una con casilla, texto y botón, en una ventana de
 
 Intel(R) Xeon(R) Processor, un hilo, Blood 0.0.26, con la fuente de píxeles. Repítelo con `blood run speed.main --release`. Los tiempos no incluyen el envío de la imagen a la pantalla.
 
-A 60 imágenes por segundo hay 16,7 ms para cada una. Solo se dibujan y envían las zonas que cambian. Si no hay nada que hacer, el programa duerme y no usa el procesador. La demo `todo` es un solo archivo de 1,3 MB y usó 8 MB de memoria al abrirse.
+A 60 imágenes por segundo hay 16,7 ms para cada una. Solo se dibujan y envían las zonas que cambian. Si no hay nada que hacer, el programa duerme y no usa el procesador. La demo `todo` es un solo archivo de 1,5 MB en Linux y 1,3 MB en Windows, y usó 8 MB de memoria al abrirse.
 
 ## Cómo está hecha
 
