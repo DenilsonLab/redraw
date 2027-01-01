@@ -8,14 +8,14 @@ namespace redraw_ui
 /// t.click("#add", on)
 /// assert t.text("#count") == "1"
 /// ```
-pub struct Tester<S> { pub state: S, pub ctl: Ctl, page: Page }
+pub struct Tester<S> { pub state: S, pub ctl: Ctl, page: Page, html: str, css: str }
 
 pub fn Tester.new<S: std.Json + std.Storable>(html: str, move state: S) -> Tester<S> { Tester.sized(html, move state, Window {}) }
 
 /// Like `new`, with the size and CSS of a window.
 pub fn Tester.sized<S: std.Json + std.Storable>(html: str, move state: S, window: Window) -> Tester<S> {
     let json = std.json.encode(state)
-    Tester { state: move state, ctl: Ctl {}, page: Page.new(html, window.css, move json, Fonts.pixel(), window.w, window.h, 1.0) }
+    Tester { state: move state, ctl: Ctl {}, page: Page.new(html, window.css, move json, Fonts.pixel(), window.w, window.h, 1.0), html: html.clone(), css: window.css.clone() }
 }
 
 /// The mistakes in the page. A good test is `assert t.problems() == ""`.
@@ -111,6 +111,19 @@ pub fn Tester.pick_file<S: std.Json + std.Storable>(mut t: Tester<S>, path: str,
 /// Whether the program is asking for a file.
 pub fn Tester.asks_file<S>(t: Tester<S>) -> bool { t.ctl.asked.is_some() }
 
+/// What a screen reader tells of the page, one element in each line, such as `button "Save"`.
+pub fn Tester.spoken<S>(mut t: Tester<S>) -> str {
+    let _ = t.page.frame()
+    let out: Vec<str> = []
+    let deep: Vec<u64> = []
+    for v in t.page.voices() {
+        let d = if v.parent < 0 { 0 } else { deep[v.parent.to_u64()] + 1 }
+        deep.push(d)
+        out.push("${std.text.repeat("  ", d)}${v.line()}")
+    }
+    std.text.join(out, "\n")
+}
+
 /// Presses a key such as "enter", "tab", "ctrl+s" or "shift+tab".
 pub fn Tester.press<S: std.Json + std.Storable>(mut t: Tester<S>, keys: str, on: (mut S, move Event, mut Ctl) -> ()) {
     let mods = Mods {}
@@ -129,9 +142,9 @@ pub fn Tester.press<S: std.Json + std.Storable>(mut t: Tester<S>, keys: str, on:
     t.page.settle()
 }
 
-/// Sends an event that comes from no element, such as "tick".
+/// Sends an event that comes from no element, such as "tick", or "open(3)".
 pub fn Tester.send<S: std.Json + std.Storable>(mut t: Tester<S>, name: str, on: (mut S, move Event, mut Ctl) -> ()) {
-    t.page.events.push(Event { name: name.clone() })
+    t.page.events.push(event_of(name, ""))
     pump(mut t.page, mut t.state, mut t.ctl, on)
     t.page.settle()
 }
@@ -178,6 +191,23 @@ pub fn Tester.is_visible<S>(mut t: Tester<S>, selector: str) -> bool needs { std
 /// Draws a page with the fonts of this machine and returns a PNG file.
 pub fn snapshot<S: std.Json + std.Storable>(html: str, state: S, window: Window, scale: f32) -> Vec<u8> needs { std.sys.Fs, std.sys.Env } {
     let p = Page.new(html, window.css, std.json.encode(state), Fonts.system(wanted_fonts(html, window.css)), (window.w.to_f32() * scale).to_i64(), (window.h.to_f32() * scale).to_i64(), scale)
+    p.load_pictures()
+    let _ = p.frame()
+    write_png(Picture { w: p.canvas.size.w.to_u32(), h: p.canvas.size.h.to_u32(), pixels: p.canvas.px.clone() })
+}
+
+/// A PNG file of the page as it is now, with its scroll and focus, and with the fonts of this machine.
+pub fn Tester.picture<S: std.Json + std.Storable>(mut t: Tester<S>) -> Vec<u8> needs { std.sys.Fs, std.sys.Env } {
+    t.page.settle()
+    let size = t.page.canvas.size
+    let p = Page.new(t.html, t.css, std.json.encode(t.state), Fonts.system(wanted_fonts(t.html, t.css)), size.w, size.h, 1.0)
+    p.edits = t.page.edits.clone()
+    p.scrolls = t.page.scrolls.clone()
+    p.seen = t.page.seen.clone()
+    p.focus = t.page.focus
+    p.by_keyboard = t.page.by_keyboard
+    p.typing = t.page.typing
+    p.stale = .Dom
     p.load_pictures()
     let _ = p.frame()
     write_png(Picture { w: p.canvas.size.w.to_u32(), h: p.canvas.size.h.to_u32(), pixels: p.canvas.px.clone() })

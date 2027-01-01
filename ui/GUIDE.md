@@ -15,7 +15,7 @@ Package {
     entry: "hello.main"
     deps: [Dep {
         name: "redraw_ui"
-        source: .Git { url: "https://github.com/DenilsonLab/redraw.git", tag: "v0.5.0", path: "ui" }
+        source: .Git { url: "https://github.com/DenilsonLab/redraw.git", tag: "v0.6.0", path: "ui" }
         caps: [.Fs, .Net, .Env, .Clock, .Stdio]
         allow_ffi: true
     }]
@@ -46,7 +46,7 @@ const PAGE: str = r#"
 </form>
 <div class="item" each="i in items" key="i.id">
   <span>{i.text}</span>
-  <button class="plain" onclick="remove({i.id})">Remove</button>
+  <button class="plain" aria-label="Remove {i.text}" onclick="remove({i.id})">Remove</button>
 </div>
 <p if="!items.length">Nothing yet.</p>
 "#
@@ -81,7 +81,7 @@ test "adding and removing" {
 }
 ```
 
-In the folder `hello`, run `blood pkg lock` once to download Redraw UI. Then `blood run hello.main` opens the program and `blood test` tests it. A program inside the repository of Redraw, such as those in `examples/desktop`, leaves `source` out and is listed in `workspace.blood`.
+In the folder `hello`, run `blood pkg lock` once to download Redraw UI. Then `blood run hello.main` opens the program and `blood test` tests it. More programs are in [`examples/desktop`](https://github.com/DenilsonLab/redraw/tree/main/examples/desktop). One inside that repository leaves `source` out and is listed in `workspace.blood`.
 
 ## How it works
 
@@ -93,22 +93,50 @@ In the folder `hello`, run `blood pkg lock` once to download Redraw UI. Then `bl
 
 ### Saving to a file
 
-Keep `on` free of files, so tests can call it, and wrap it for the window. This works with the program above, and `examples/desktop/todo` does the same:
+Keep `on` free of files, and wrap it for the window. Save only what has to last, not the open dialogs or notices. This works with the program above:
 
 ```blood
-fn load() -> App needs { std.sys.Fs } {
-    let text: Option<str> = try std.sys.Fs.read_text("hello.json")
-    let saved: Option<App> = try std.json.decode<App>(text ?? "")
-    saved ?? App {}
+/// What is kept between runs.
+@derive(std.Json)
+struct Saved { items: Vec<Item>, next: i64 }
+
+/// In the folder of the person, since a program can start in any folder.
+fn data_file() -> str needs { std.sys.Env } { "${std.sys.Env.var("APPDATA") ?? std.sys.Env.var("HOME") ?? "."}/hello.json" }
+
+fn load() -> App needs { std.sys.Fs, std.sys.Env } {
+    let a = App {}
+    let text: Option<str> = try std.sys.Fs.read_text(data_file())
+    let .Some(found) = text else { return a }
+    let saved: Option<Saved> = try std.json.decode<Saved>(found)
+    match saved {
+        .Some(s) => { a.items = s.items.clone(); a.next = s.next }
+        // Keep apart a file that can't be read, or the next save would replace it.
+        .None => { let _ = try std.sys.Fs.write("${data_file()}.damaged", std.bytes.of_str(found)) }
+    }
+    a
 }
 
-fn on_and_save(mut a: App, move e: redraw_ui.Event, mut c: redraw_ui.Ctl) needs { std.sys.Fs } {
+fn on_and_save(mut a: App, move e: redraw_ui.Event, mut c: redraw_ui.Ctl) needs { std.sys.Fs, std.sys.Env } {
+    let tick = e.name == "tick"
     on(mut a, move e, mut c)
-    let _ = try std.sys.Fs.write("hello.json", std.bytes.of_str(std.json.encode(a)))
+    if tick { return }
+    let wrote = try { std.sys.Fs.write(data_file(), std.bytes.of_str(std.json.encode(Saved { items: a.items.clone(), next: a.next })))?; true } catch { _ => false }
+    if !wrote { c.title("Hello (can't save)") }
 }
 ```
 
-In `main`: `redraw_ui.run(window, PAGE, load(), on_and_save)`.
+In `main`: `redraw_ui.run(window, PAGE, load(), on_and_save)`. Test it with files in memory:
+
+```blood
+test "the items are there the next time" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let t = redraw_ui.Tester.new(PAGE, load())
+        t.type_in("input", "Bread", on_and_save)
+        t.press("enter", on_and_save)
+        assert load().items[0].text == "Bread"
+    }
+}
+```
 
 ### Letting the person choose a file
 
@@ -158,7 +186,7 @@ Events that come on their own: `"input"` after a `bind` changes the state (`arg`
 | `bind="path"` | Tie a control to a field of the state, both ways |
 | `class:name="condition"` | Add a class while the condition holds |
 
-Conditions: `done`, `!done`, `n > 0`, `tab == 'home'`, `a == b`, joined with only `&&` or only `||`. No parentheses. Empty texts and lists, 0, `false` and null are false. Attributes that are on or off take a condition in braces: `disabled="{n == 0}"`. They are `checked selected disabled hidden open readonly autofocus`.
+Conditions: `done`, `!done`, `n > 0`, `tab == 'home'`, `a == b`, joined with only `&&` or only `||`. No parentheses. Empty texts and lists, 0, `false` and null are false. Attributes that are on or off take a condition in braces: `disabled="{n == 0}"`. They are `checked selected disabled hidden open readonly autofocus aria-pressed`.
 
 A condition compares fields of the state: `if="false"` looks for a field called `false`.
 
@@ -195,11 +223,23 @@ Notes:
 - `bind` on a check box needs a `bool`. On a number or range, a number. On radios and `<select>`, the field takes the `value` chosen.
 - A number field keeps what is being typed, such as `1.`; the state changes only when it is a number of the right type. So an empty one keeps the last number: to know that it is empty, bind a text and turn it into a number in Blood.
 - `<label for="id">`, or a label around the control.
-- `<dialog if="asking" onclose="cancel">` is a modal window inside the page: it exists while the condition holds. The focus stays inside, and starts in its first control or in the one with `autofocus`.
+- `<dialog if="asking" onclose="cancel">` is a modal window inside the page: it exists while the condition holds. The focus stays inside, and starts in its first control or in the one with `autofocus`. On closing, it returns to what had it before.
 - `<progress value="{done}" max="100">`.
 - `<img src="logo.png" alt="Logo">` reads PNG files, relative to where the program runs.
 - `title="…"` is a tooltip. `tabindex="0"` lets any element take the focus.
 - Every tag must be closed, except `br hr img input`.
+
+### Screen readers
+
+Programs work with the screen readers of Linux (Orca) and Windows (Narrator, NVDA) with nothing to do, because HTML says what each thing is: use `<button>` and not a `<div>` with `onclick`, `<h1>` to `<h6>` for titles, `<table>` for tables and `<label>` for each field. Three attributes say what HTML can't:
+
+| Write | To |
+|---|---|
+| `aria-label="Close"` | Name an element with no text, or with a sign such as × or an icon. In a list, say of what: `aria-label="Delete {i.text}"`. Without it, `placeholder` names a field and `title` a button |
+| `aria-pressed="{tab == 'home'}"` | Say whether a button is on, for tabs and switches |
+| `role="alert"` | Read a text aloud when it appears or changes: a notice, or a mistake in a field |
+
+`t.spoken()` gives in a test what is read, one element in each line, such as `button "Save"`.
 
 ## CSS
 
@@ -228,7 +268,7 @@ Properties and their values. *Length* is a number with a unit; *color* is `#3b82
 | `gap row-gap column-gap` | Length |
 | `grid-template-columns` | `200px 1fr auto`, `repeat(3, 1fr)` |
 | `grid-column` | `span 2`, `1 / -1` for the whole row |
-| `position` | `static relative absolute fixed` |
+| `position` | `static relative absolute fixed sticky` |
 | `top right bottom left`, `z-index` | Length; a whole number |
 | `color background accent-color` | Color |
 | `font-family` | A list of names, `sans-serif serif monospace` |
@@ -241,9 +281,11 @@ Properties and their values. *Length* is a number with a unit; *color* is `#3b82
 | `cursor` | `default pointer text move ew-resize ns-resize wait not-allowed` |
 | `list-style` | `disc none`. Also numbers, which come with `ol` |
 
-Not supported: `position: sticky`, `calc()`, gradients, background images, `float`, `transform`, transitions and animations.
+A sticky element stays in view while what contains it scrolls. To keep the header of a long table, put the table in a box with `overflow: auto` and a height, and write `th { position: sticky; top: 0; background: var(--surface) }`. It needs a background, or the rows show through.
 
-Attributes: `id class style title hidden tabindex`, `for name value type placeholder maxlength readonly disabled checked selected autofocus min max step rows cols`, `src alt width height`, `colspan`, `open`, and those of Template and Events. `title` shows a tip.
+Not supported: `calc()`, gradients, background images, `float`, `transform`, transitions and animations.
+
+Attributes: `id class style title hidden tabindex`, `for name value type placeholder maxlength readonly disabled checked selected autofocus min max step rows cols`, `src alt width height`, `colspan`, `open`, `aria-label aria-pressed role`, and those of Template and Events. `title` shows a tip.
 
 ### The default look
 
@@ -301,19 +343,22 @@ A form in two columns:
 |---|---|
 | `Tester.new(PAGE, state)`, `Tester.sized(PAGE, state, window)` | Opens the page |
 | `t.problems()` | The mistakes of the page, or `""`. Start every test with it |
-| `t.click("#save", on)` | Clicks. Fails if the element is hidden or covered |
+| `t.click("#save", on)` | Clicks. Scrolls to the element if needed. Fails if it is hidden, covered or disabled |
 | `t.type_in("#name", "Ana", on)` | Replaces the text of a field |
 | `t.choose("#size", "Large", on)` | Chooses an option of a `<select>`, by its text or its value |
 | `t.press("ctrl+s", on)` | Presses keys: `enter tab escape space up f5`… |
-| `t.send("tick", on)` | Sends an event by name |
-| `t.pick_file("/a/b.txt", on)` | Answers `c.open_file` or `c.save_file` as if a person chose that path. `t.asks_file()` tells if the program is asking |
+| `t.send("tick", on)`, `t.send("edit(3)", on)` | Sends an event by name |
+| `t.scroll(x, y, dy)` | Turns the wheel over a place of the page |
+| `t.picture()` | A PNG file of the page as it is now, also with an open dialog or a scrolled list, as `Vec<u8>` |
+| `t.pick_file("/a/b.txt", on)` | Answers `c.open_file` or `c.save_file` as if a person chose that path. Inside `provide { std.sys.MemFs }` the program reads and writes in memory. `t.asks_file()` tells if the program is asking |
 | `t.text("h1")`, `t.value("#name")` | What an element shows, or what a control holds |
+| `t.spoken()` | What a screen reader tells of the page |
 | `t.count(".row")`, `t.is_visible("dialog")` | How many match, and whether it can be seen |
 | `t.state`, `t.ctl` | The state, and what was asked of the window |
 
 The same program runs on Linux and on Windows. `allow_ffi: true` in the package and `redraw_ui.Desktop` in `main` are always needed: on Windows they let the library call the system, on Linux they do nothing. On Windows, page mistakes go to the console, or to a message box if there is none. For a program with its own icon there, add `windows: Windows { icon: "app.ico" }` to its package.
 
-To see a page without a screen, run the program with `REDRAW_UI_SHOT=page.png`: it writes a picture and exits. `REDRAW_UI_SCALE=2` doubles the size.
+To see a dialog or any other state, write a picture from a test, inside `provide { std.sys.Host }`: `std.sys.Fs.write("dialog.png", t.picture())?`. To see only the first page, run the program with `REDRAW_UI_SHOT=page.png`: it writes a picture and exits. `REDRAW_UI_SCALE=2` doubles the size. `REDRAW_UI_SPEAK=0` turns screen readers off, and `1` is as if one was always running, on Windows.
 
 ## Mistakes and their messages
 

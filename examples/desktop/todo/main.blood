@@ -44,15 +44,15 @@ const PAGE: str = r#"
 <div class="list">
   <div class="task" each="t in shown" key="t.id">
     <label><input type="checkbox" checked="{t.done}" onchange="toggle({t.id})"><span class:done="t.done">{t.text}</span></label>
-    <button class="plain" title="Delete this task" onclick="remove({t.id})">Delete</button>
+    <button class="plain" title="Delete this task" aria-label="Delete {t.text}" onclick="remove({t.id})">Delete</button>
   </div>
   <p class="empty" if="!shown.length">Nothing here. Write a task above and press Enter.</p>
 </div>
 
 <footer>
-  <button class="plain" class:on="show == 'all'" onclick="show(all)">All</button>
-  <button class="plain" class:on="show == 'open'" onclick="show(open)">Open</button>
-  <button class="plain" class:on="show == 'done'" onclick="show(done)">Done</button>
+  <button class="plain" class:on="show == 'all'" aria-pressed="{show == 'all'}" onclick="show(all)">All</button>
+  <button class="plain" class:on="show == 'open'" aria-pressed="{show == 'open'}" onclick="show(open)">Open</button>
+  <button class="plain" class:on="show == 'done'" aria-pressed="{show == 'done'}" onclick="show(done)">Done</button>
 </footer>
 "#
 
@@ -97,7 +97,9 @@ fn save(a: App) needs { std.sys.Fs, std.sys.Stdio } {
 fn load() -> App needs { std.sys.Fs } {
     let a = App {}
     let text: Option<str> = try std.sys.Fs.read_text("todo.json")
-    let tasks: Option<Vec<Task>> = try std.json.decode<Vec<Task>>(text ?? "")
+    let tasks: Option<Vec<Task>> = try std.json.decode<Vec<Task>>(text ?? "[]")
+    // A file that can't be read is kept apart, or the next save would replace it.
+    if tasks.is_none() { let _ = try std.sys.Fs.write("todo.json.damaged", std.bytes.of_str(text ?? "")) }
     a.tasks = move tasks ?? []
     for t in a.tasks { a.next_id = std.num.max(a.next_id, t.id + 1) }
     a.refresh()
@@ -124,4 +126,15 @@ test "a task is added, done and hidden by the filter" {
     t.click("footer button:nth-child(3)", on)
     t.click(".task button", on)
     assert t.state.tasks.len() == 0
+}
+
+test "the tasks are there the next time, and a damaged file is kept" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null } {
+        let t = redraw_ui.Tester.new(PAGE, load())
+        t.type_in("input", "Buy bread", on_and_save)
+        t.press("enter", on_and_save)
+        assert load().tasks[0].text == "Buy bread"
+        std.sys.Fs.write("todo.json", std.bytes.of_str("[{"))?
+        assert load().tasks.len() == 0 && std.sys.Fs.read_text("todo.json.damaged")? == "[{"
+    }
 }

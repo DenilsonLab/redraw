@@ -1,0 +1,148 @@
+/// The D-Bus messages that programs of a Linux desktop send each other, written and read byte by
+/// byte. Only what `speak.blood` needs.
+namespace redraw_ui
+
+/// Writes values, each at a multiple of its size.
+struct Wire { b: std.bytes.Bytes }
+
+fn Wire.new() -> Wire { Wire { b: std.bytes.Bytes.new() } }
+
+fn Wire.pad(mut w: Wire, size: u64) { while w.b.len() % size != 0 { w.b.push_byte(0) } }
+
+fn Wire.count(mut w: Wire, v: u32) { w.pad(4); w.b.push_u32_le(v) }
+
+fn Wire.int(mut w: Wire, v: i64) { w.count((std.num.clamp(v, -0x80000000, 0x7fffffff) & 0xffffffff).to_u32()) }
+
+fn Wire.flag(mut w: Wire, v: bool) { w.count(if v { 1 } else { 0 }) }
+
+fn Wire.real(mut w: Wire, v: f64) { w.pad(8); w.b.push_u64_le(v.to_bits()) }
+
+/// A text or a path.
+fn Wire.str(mut w: Wire, s: str) {
+    let text = s.replace("\0", "")
+    w.count(text.len().to_u32())
+    w.b.push_str(text)
+    w.b.push_byte(0)
+}
+
+/// The types of what follows, such as "a{sv}".
+fn Wire.types(mut w: Wire, s: str) {
+    w.b.push_byte(s.len().to_u8())
+    w.b.push_str(s)
+    w.b.push_byte(0)
+}
+
+/// Starts a list whose items go at multiples of `size`. `close` gets what this returns.
+fn Wire.open(mut w: Wire, size: u64) -> (u64, u64) {
+    w.count(0)
+    let at = w.b.len() - 4
+    w.pad(size)
+    (at, w.b.len())
+}
+
+fn Wire.close(mut w: Wire, list: (u64, u64)) { w.b.put_u32_le(list.0, (w.b.len() - list.1).to_u32()) }
+
+fn Wire.named(mut w: Wire, types: str, s: str) { w.types(types); w.str(s) }
+
+/// A received message. Its values are read in order.
+struct Mail {
+    kind: u8 = 0
+    flags: u8 = 0
+    serial: u32 = 0
+    reply_to: u32 = 0
+    path: str = ""
+    face: str = ""
+    member: str = ""
+    sender: str = ""
+    body: Vec<u8> = []
+    at: u64 = 0
+}
+
+fn Mail.count(mut m: Mail) -> u32 {
+    m.at = (m.at + 3) / 4 * 4
+    m.at += 4
+    le32(m.body, m.at - 4)
+}
+
+fn Mail.int(mut m: Mail) -> i64 { let v = m.count().to_i64(); if v > 0x7fffffff { v - 0x100000000 } else { v } }
+
+fn Mail.str(mut m: Mail) -> str {
+    let (s, end) = text_at(m.body, (m.at + 3) / 4 * 4)
+    m.at = end
+    s
+}
+
+/// The text at a place, and where it ends.
+priv fn text_at(d: [u8], at: u64) -> (str, u64) {
+    let from = at + 4
+    let len = le32(d, at).to_u64()
+    if from > d.len || len > d.len - from { return ("", d.len) }
+    (std.sys.decode_utf8_lossy(d[from..from + len].to_vec()), from + len + 1)
+}
+
+/// A whole message. `kind` is 1 for a call, 2 for an answer, 3 for an error and 4 for a signal. The name of an error goes in `member`.
+fn message_of(kind: u8, serial: u32, reply_to: u32, to: str, path: str, face: str, member: str, types: str, body: Wire) -> std.bytes.Bytes {
+    let w = Wire.new()
+    w.b.push_byte('l')
+    w.b.push_byte(kind)
+    w.b.push_byte(0)
+    w.b.push_byte(1)
+    w.count(body.b.len().to_u32())
+    w.count(serial)
+    let list = w.open(8)
+    let fields: [(u8, str, str); 5] = [(1, "o", path.clone()), (2, "s", face.clone()), (if kind == 3 { 4 } else { 3 }, "s", member.clone()), (6, "s", to.clone()), (8, "g", types.clone())]
+    for i: u64 in 0..5 {
+        let f = fields[i].clone()
+        if f.2.len() == 0 { continue }
+        w.pad(8)
+        w.b.push_byte(f.0)
+        w.types(f.1)
+        if f.0 == 8 { w.types(f.2) } else { w.str(f.2) }
+    }
+    if reply_to != 0 { w.pad(8); w.b.push_byte(5); w.types("u"); w.count(reply_to) }
+    w.close(list)
+    w.pad(8)
+    w.b.push_bytes(body.b)
+    let Wire { b } = move w
+    move b
+}
+
+/// Takes the first message out of what has been received. None if it isn't whole yet, and an empty
+/// one if it can't be read.
+fn take_mail(mut rx: std.bytes.Bytes) -> Option<Mail> {
+    if rx.len() < 16 { return .None }
+    let body = le32(rx, 4).to_u64()
+    let fields = le32(rx, 12).to_u64()
+    let start = (16 + fields + 7) / 8 * 8
+    // The bus sends in the order of this machine, and never this much.
+    if rx.byte(0) != 'l' || body + fields > 0x4000000 { rx.clear(); return .Some(Mail {}) }
+    if rx.len() < start + body { return .None }
+    let d = rx.view_range(0, start + body).to_vec()
+    rx.consume(start + body)
+    let m = Mail { kind: d[1], flags: d[2], serial: le32(d, 8), body: d.view_of()[start..start + body].to_vec() }
+    let at: u64 = 16
+    while at + 4 < 16 + fields {
+        let what = d[at]
+        let kind = d[at + 2]
+        // After the kind of value, which is one letter, and its zero.
+        at += 4
+        if kind == 'u' {
+            if what == 5 { m.reply_to = le32(d, at) }
+            at += 4
+        } else if kind == 'g' { at += d[at].to_u64() + 2 } else {
+            let (s, end) = text_at(d, at)
+            at = end
+            match what { 1 => m.path = move s, 2 => m.face = move s, 3 => m.member = move s, 7 => m.sender = move s, _ => {} }
+        }
+        at = (at + 7) / 8 * 8
+    }
+    .Some(move m)
+}
+
+/// The file of a bus in an address such as "unix:path=/run/user/1000/bus,guid=…".
+fn bus_path(address: str) -> str {
+    for one in address.split(";") {
+        for part in one.replace("unix:", "").split(",") { if part.starts_with("path=") { return part[5..part.len()].clone() } }
+    }
+    ""
+}

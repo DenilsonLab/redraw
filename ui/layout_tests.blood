@@ -139,3 +139,27 @@ test "a column keeps its width, but never cuts a word" {
     let part = Bench.new("table { width: 100% } #b { width: 25% }", page, 240.0, 300.0)
     assert part.at("b") == "180 0 60 14"
 }
+
+test "sticky boxes stay in view, and leave with what contains them" {
+    let page = r#"<style>body { margin: 0 } .s { height: 100px; overflow: auto } p { margin: 0; height: 30px } th { position: sticky; top: 0; background: white } .foot { position: sticky; bottom: 0; height: 20px } td button { height: 20px }</style>
+      <div class="s"><table><thead><tr><th id="h">Name</th></tr></thead><tbody><tr each="i in items" key="i.id"><td><button onclick="go({i.id})">{i.text}</button></td></tr></tbody></table><div style="height: 300px"></div><p class="foot">x</p></div>"#
+    let items: Vec<Todo> = [Todo { id: i, text: "row", done: false } for i in 1i64..20i64]
+    let t = Tester.sized(page, Demo { items: move items }, Window { w: 200, h: 200 })
+    assert t.problems() == ""
+    let at = t.page.area_of(t.page.must_find("#h"))
+    assert at.y0 == 0 && t.page.area_of(t.page.must_find(".foot")).y0 == 80
+    t.scroll(50, 50, 200.0)
+    assert t.page.area_of(t.page.must_find("#h")) == at
+    // A click on the header doesn't reach the row under it.
+    t.page.pointer_down(20, 5, 1, false)
+    t.page.pointer_up(20, 5)
+    assert t.page.events.len() == 0
+    // Going back with Tab, the header doesn't hide the focused button.
+    t.page.set_focus(t.page.must_find("tr:nth-child(3) button"), true)
+    t.page.reveal(t.page.must_find("tr:nth-child(3) button"))
+    let _ = t.page.frame()
+    assert t.page.area_of(t.page.must_find("tr:nth-child(3) button")).y0 >= at.y1
+    // With the table gone, its header is gone too.
+    t.scroll(50, 50, 5000.0)
+    assert t.page.area_of(t.page.must_find("#h")).is_empty()
+}

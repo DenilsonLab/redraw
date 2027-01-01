@@ -1,0 +1,8 @@
+{
+  "name": "redraw",
+  "version": "0.6.0",
+  "description": "Desktop programs in Blood with HTML and CSS, and 2D games in Blood or JavaScript",
+  "author": { "name": "DenilsonLab" },
+  "repository": "https://github.com/DenilsonLab/redraw",
+  "license": "MIT"
+}

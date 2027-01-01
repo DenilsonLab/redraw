@@ -18,6 +18,12 @@ Draw on the processor, with no GPU and no other libraries. Redraw is one small, 
 
 [**Play the games in your browser**](https://denilsonlab.github.io/redraw/web/), on a computer or a phone.
 
+Or paste this into your coding assistant:
+
+```text
+Set up Redraw UI from https://github.com/DenilsonLab/redraw and read its skill.
+```
+
 ## How it fits together
 
 ```text
@@ -73,6 +79,7 @@ At 60 frames per second there are 16.7 ms for each. The engine is [up to 14 time
 | [`ui/`](ui/README.md) | Redraw UI. Depends only on the engine |
 | [`js/`](js/README.md) | redraw2d, with its games in `js/examples`. `js/bridge` is the Blood code it calls |
 | `examples/` | `desktop` has programs made with Redraw UI, and `games`, games made with the engine |
+| [`skills/`](skills/redraw/SKILL.md) | What a coding assistant reads to use Redraw in your project |
 | `bench/` | `drawing` and `ui` measure the speed. `naive` is the obvious renderer that the engine is compared with |
 | `web/` | The page with the games. `build.sh` makes `bricks.html` and `storm.html` |
 | `docs/` | Pictures, and [a guide to learn Blood with this code](docs/LEARNING.md) |
@@ -83,7 +90,7 @@ To test everything in Blood, run `blood test`. To also build the games and the W
 sh build.sh
 ```
 
-Tested with Blood 0.0.26 on Linux x86-64. Blood is in early pre-alpha, so newer versions may need code changes. Each part lists its own limits in its page.
+Tested with Blood 0.0.29 on Linux x86-64. Blood is in early pre-alpha, so newer versions may need code changes. Each part lists its own limits in its page.
 
 If you work with an AI assistant, [`AGENTS.md`](AGENTS.md) tells it where to look.
 

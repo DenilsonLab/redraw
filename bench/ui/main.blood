@@ -50,6 +50,10 @@ fn measure() needs { std.sys.Clock, std.sys.Stdio } {
     start = std.sys.Clock.now()
     for _i: u8 in 0..50 { t.scroll(300, 300, 60.0); pixels = t.redraw() }
     report("Scroll", 50, start, pixels)
+
+    start = std.sys.Clock.now()
+    for _i: u8 in 0..50 { let _ = t.spoken() }
+    report("What a screen reader is told", 50, start, 0)
 }
 
 pub fn main() { provide { std.sys.Host } { measure() } }

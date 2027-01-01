@@ -61,6 +61,23 @@ pub extern service Desktop {
     priv fn read_clip(kind: u32) -> u64 = "GetClipboardData"
     priv fn write_clip(kind: u32, memory: u64) -> u64 = "SetClipboardData"
 
+    // For screen readers.
+    priv fn control(more: u32, @ptr class: [u16], @ptr title: [u16], style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, module: u64, data: u64) -> u64 = "CreateWindowExW"
+    priv fn send(window: u64, kind: u32, a: u64, b: i64) -> i64 = "SendMessageW"
+    priv fn send_text(window: u64, kind: u32, a: u64, @ptr text: [u16]) -> i64 = "SendMessageW"
+    priv fn enable(window: u64, on: i32) -> i32 = "EnableWindow"
+    priv fn focus() -> u64 = "GetFocus"
+    priv fn set_focus(window: u64) -> u64 = "SetFocus"
+    priv fn no_region(x0: i32, y0: i32, x1: i32, y1: i32) -> u64 = "CreateRectRgn"
+    priv fn shape(window: u64, outline: u64, draw: i32) -> i32 = "SetWindowRgn"
+    priv fn tell(event: u32, window: u64, object: i32, child: i32) = "NotifyWinEvent"
+    priv fn mutex(rights: u32, keep: i32, @ptr name: [u16]) -> u64 = "OpenMutexW"
+    priv fn close_handle(handle: u64) -> i32 = "CloseHandle"
+    priv fn mouth(window: u64, mut out: u64) -> i32 = "UiaHostProviderFromHwnd"
+    priv fn say(mouth: u64, kind: i32, how: i32, text: u64, name: u64) -> i32 = "UiaRaiseNotificationEvent"
+    priv fn words(@ptr text: [u16]) -> u64 = "SysAllocString"
+    priv fn free_words(words: u64) = "SysFreeString"
+
     priv fn open_file(mut a: WinAsk) -> i32 = "GetOpenFileNameW"
     priv fn save_file(mut a: WinAsk) -> i32 = "GetSaveFileNameW"
     priv fn message_box(window: u64, @ptr text: [u16], @ptr title: [u16], kind: u32) -> i32 = "MessageBoxW"
@@ -122,6 +139,7 @@ struct WinScreen {
     half: u16 = 0
     /// Pixels in the order that Windows wants.
     px: Vec<u32> = []
+    speaker: WinSpeaker = WinSpeaker {}
 }
 
 /// A normal window that can change size.
@@ -353,6 +371,7 @@ priv fn WinScreen.drain(mut s: WinScreen, mut out: Vec<Happening>) needs { Deskt
         if Desktop.next(mut m, 0, 0, 0, 1) == 0 { break }
         s.handle(m, mut out)
     }
+    s.hear_focus(mut out)
     if Desktop.exists(s.window) == 0 { out.push(.Close); return }
     // Windows tells these two only to the function of the window, so they are looked up.
     let dpi = Desktop.dpi(s.window)
@@ -373,7 +392,14 @@ priv fn WinScreen.drain(mut s: WinScreen, mut out: Vec<Happening>) needs { Deskt
 
 priv fn down(key: i32) -> bool needs { Desktop } { Desktop.key_state(key) < 0 }
 
-priv fn WinScreen.handle(mut s: WinScreen, m: WinMessage, mut out: Vec<Happening>) needs { Desktop } {
+priv fn WinScreen.handle(mut s: WinScreen, message: WinMessage, mut out: Vec<Happening>) needs { Desktop } {
+    let m = message
+    if m.window != s.window && m.window != 0 {
+        // A control for screen readers. What is typed in it goes to the page.
+        if m.kind == 0xf5 { let key = s.speaker.key_of(m.window); if key != 0 { out.push(.Use { key }) }; return }
+        if m.kind < 0x100 || m.kind > 0x112 { let _ = Desktop.default(m); return }
+        m.window = s.window
+    }
     let (x, y) = halves(m.b)
     if wants_close(m, down(0x12)) { out.push(.Close); return }
     match m.kind {

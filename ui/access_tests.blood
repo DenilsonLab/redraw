@@ -1,0 +1,85 @@
+namespace redraw_ui
+
+test "a page is told in order, with names and states" {
+    let page = r#"<div class="x"><h1>Shop <b>one</b></h1><p>Two <i>small</i>
+      words</p><button onclick="a" title="Close">×</button><button onclick="a"><img src="x.png" alt="Print"> now</button></div>
+      <label>Name <input bind="name"></label><label for="d">Dark</label><input id="d" type="checkbox" bind="dark" disabled>
+      <input type="password" value="añb" placeholder="Key"><input type="range" aria-label="Level" min="1" max="9" value="3">
+      <label>Size <select bind="size"><option value="s">Small</option><option value="m">Medium</option></select></label>
+      <table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td><button onclick="a">Edit</button></td></tr></table>
+      <ul><li each="i in items" key="i.id">{i.text}</li></ul><p role="alert">Saved</p><p hidden>no</p><p style="display: none">no</p><a onclick="a">More</a>"#
+    let t = Tester.new(page, Demo { name: "Ana", size: "m", items: [Todo { id: 1, text: "one", done: false }] })
+    assert t.problems() == ""
+    t.press("tab", on)
+    let want = r#"heading 1 "Shop one"
+text "Two small words"
+button "Close", focused
+button "Print now"
+field "Name" = "Ana"
+check box "Dark", disabled
+password "Key" = "***"
+slider "Level" = "3"
+list to choose "Size" = "Medium"
+table
+  row
+    column header "A"
+    column header "B"
+  row
+    cell "1"
+    cell
+      button "Edit"
+list
+  item "one"
+alert "Saved"
+link "More""#
+    assert t.spoken() == want
+}
+
+test "only the dialog is told while it is open" {
+    let t = Tester.new("<p>x</p><dialog if=dark><h3>Sure?</h3><p>It goes away.</p><button onclick=go>Yes</button></dialog>", Demo { dark: true })
+    assert t.spoken() == "dialog \"Sure?\"\n  heading 3 \"Sure?\"\n  text \"It goes away.\"\n  button \"Yes\", focused"
+    let voices = t.page.voices()
+    t.page.use_by_key(voices[3].key)
+    pump(mut t.page, mut t.state, mut t.ctl, on)
+    assert t.state.log == "go::;"
+}
+
+test "buttons tell if they are on, and roles are checked" {
+    let t = Tester.new("<button aria-pressed='{dark}' onclick=go>A</button><button aria-pressed='{size == \"m\"}'>B</button>", Demo {})
+    assert t.problems() == "" && t.spoken() == "button \"A\", not pressed\nbutton \"B\", pressed"
+    assert Tester.new("<p role=tab>x</p>", Demo {}).problems().contains("Unknown role \"tab\"")
+}
+
+test "the differences for a control are in the units of Windows" {
+    assert units_to("añ😀\nb", 9) == 7 && units_to("abc", 2) == 2
+    assert whole_number(0.5, 0.0, 1.0) == 50 && whole_number(7.0, 1.0, 9.0) == 7
+    let v = Voice { key: 1, role: .Area, value: "one two\nthree", lines: [(0, 7), (8, 13)] }
+    assert v.piece(5, 0) == (5, 6) && v.piece(5, 1) == (4, 7) && v.piece(1, 1) == (0, 4) && v.piece(2, 3) == (0, 8) && v.piece(9, 3) == (8, 13)
+}
+
+test "a message of the bus is read as it was written" {
+    let w = Wire.new()
+    w.str("añb")
+    w.int(-3)
+    let b = message_of(3, 7, 9, ":1.2", "/a", "x.Y", "Err", "si", w)
+    let half = b.view_range(0, b.len() - 1).to_vec()
+    let rx = std.bytes.Bytes.new()
+    rx.push_bytes(half)
+    assert take_mail(mut rx).is_none()
+    rx.push_byte(b.byte(b.len() - 1))
+    rx.push_bytes(b)
+    let first = take_mail(mut rx)
+    let .Some(m) = move first else { std.test.fail_msg("nothing"); return }
+    assert m.kind == 3 && m.serial == 7 && m.reply_to == 9 && m.path == "/a" && m.face == "x.Y" && m.member == ""
+    assert m.str() == "añb" && m.int() == -3 && m.int() == 0 && m.str() == ""
+    assert take_mail(mut rx).is_some() && rx.len() == 0
+    // Something else doesn't stop the program.
+    rx.push_str("GET / HTTP/1.1 and more letters than a header")
+    assert (take_mail(mut rx) ?? Mail { kind: 9 }).kind == 0
+    assert bus_path("tcp:host=x;unix:path=/a/b,guid=1") == "/a/b"
+}
+
+test "a cell with buttons leaves the telling to them" {
+    let t = Tester.new("<table><tr><td>Ana</td><td><button>Edit</button><button>Delete</button></td></tr></table>", Demo {})
+    assert t.spoken() == "table\n  row\n    cell \"Ana\"\n    cell\n      button \"Edit\"\n      button \"Delete\""
+}

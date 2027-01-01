@@ -150,7 +150,7 @@ priv fn limit(v: f32, low: Len, high: Len, whole: Option<f32>) -> f32 {
 @inline priv fn tail(s: str, i: u64) -> u32 { (s.byte(i) & 63).to_u32() }
 
 /// The character at byte `i`.
-@inline priv fn char_from(s: str, i: u64) -> u32 {
+@inline fn char_from(s: str, i: u64) -> u32 {
     let b = s.byte(i).to_u32()
     if b < 0x80 { return b }
     if b < 0xe0 { return ((b & 31) << 6) | tail(s, i + 1) }
@@ -180,7 +180,7 @@ fn Doc.is_atom(d: Doc, n: u32) -> bool {
     }
     let k = d.look(n)
     if k.display == .InlineBlock { return true }
-    if k.background != 0 || k.position == .Relative { return true }
+    if k.background != 0 || k.position == .Relative || k.position == .Sticky { return true }
     for i: u64 in 0..4 {
         if k.border[i] > 0.0 || k.padding[i].v > 0.0 || k.margin[i].v != 0.0 { return true }
     }

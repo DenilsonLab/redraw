@@ -74,6 +74,8 @@ struct Page {
     seen: Vec<u64> = []
     copied: Option<str> = .None
     wants_paste: bool = false
+    /// Grows when the contents change, also if nothing looks different.
+    revision: u64 = 0
     idle_ms: u64 = 0
     tip: bool = false
 }
@@ -155,6 +157,7 @@ fn Page.settle(mut p: Page) {
 }
 
 fn Page.rebuild(mut p: Page) {
+    p.revision += 1
     p.doc.dom = Dom.build(p.template, p.data)
     for one in p.doc.dom.problems {
         let new = p.problems.len() < 50
@@ -507,6 +510,8 @@ fn Page.reveal(mut p: Page, n: u32) {
             let top = y - oy - 8.0
             let bottom = y - oy + b.h + 8.0
             let tall = p.l.boxes[up.to_u64()].h
+            // What sticks to the top would hide it.
+            top -= p.stuck_above(up, n)
             let new = if top < sy { top } else if bottom > sy + tall { std.num.min(bottom - tall, top) } else { sy }
             if new != sy { p.set_scroll(up, sx, std.num.max(new, 0.0f32)) }
             y -= new - sy
@@ -517,17 +522,35 @@ fn Page.reveal(mut p: Page, n: u32) {
     let _ = x
 }
 
+/// The height that sticky boxes cover at the top of a box that scrolls.
+priv fn Page.stuck_above(p: Page, up: u32, n: u32) -> f32 {
+    let most: f32 = 0.0
+    let i = up + 1
+    while i.to_u64() < p.doc.dom.nodes.len() && p.doc.dom.is_in(i, up) {
+        if p.doc.dom.node(i).el != .Text && p.doc.look(i).position == .Sticky && !p.doc.dom.is_in(n, i) && n != i {
+            if p.doc.look(i).inset[0].of(0.0) is .Some(v) { most = std.num.max(most, v + p.l.boxes[i.to_u64()].h) }
+        }
+        i += 1
+    }
+    most
+}
+
 // Doing things
 
-/// Reports an event if the node has this attribute: `onclick="remove(3)"` is "remove" with "3".
+/// The event that `remove(3)` names: "remove" with "3".
+fn event_of(call: str, move value: str) -> Event {
+    let open = call.find("(") ?? call.len()
+    let arg = if open < call.len() && call.ends_with(")") { call[open + 1..call.len() - 1].trim() } else { "" }
+    if arg.len() >= 2 && ((arg.starts_with("'") && arg.ends_with("'")) || (arg.starts_with("\"") && arg.ends_with("\""))) { arg = arg[1..arg.len() - 1].clone() }
+    Event { name: call[0..open].trim(), arg: move arg, value: move value }
+}
+
+/// Reports an event if the node has this attribute, such as `onclick="remove(3)"`.
 fn Page.emit(mut p: Page, n: u32, attr: str) -> bool {
     let .Some(raw) = p.doc.dom.attr(n, attr) else { return false }
     let call = raw.trim()
     if call.len() == 0 { return false }
-    let open = call.find("(") ?? call.len()
-    let arg = if open < call.len() && call.ends_with(")") { call[open + 1..call.len() - 1].trim() } else { "" }
-    if arg.len() >= 2 && ((arg.starts_with("'") && arg.ends_with("'")) || (arg.starts_with("\"") && arg.ends_with("\""))) { arg = arg[1..arg.len() - 1].clone() }
-    p.events.push(Event { name: call[0..open].trim(), arg: move arg, value: p.doc.dom.held(n) })
+    p.events.push(event_of(call, p.doc.dom.held(n)))
     true
 }
 

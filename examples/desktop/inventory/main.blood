@@ -56,6 +56,7 @@ const PAGE: str = r#"
   .figure { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
   .figure span { color: var(--muted); font-size: 12px; }
   .figure div { font-size: 22px; font-weight: bold; }
+  th { position: sticky; top: 0; background: var(--surface); }
   .table { flex: 1; min-height: 0; overflow: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
   .number { text-align: right; }
   .low { color: var(--danger); font-weight: bold; }
@@ -74,7 +75,7 @@ const PAGE: str = r#"
     <b>Stockroom</b>
     <button class="plain" class:on="tab == 'stock'" onclick="tab(stock)">Stock</button>
     <button class="plain" class:on="tab == 'settings'" onclick="tab(settings)">Settings</button>
-    <div class="room">{units} of 200 places used<progress value="{full}" max="100"></progress></div>
+    <div class="room">{units} of 200 places used<progress aria-label="Places used" value="{full}" max="100"></progress></div>
   </nav>
 
   <main if="tab == 'stock'">
@@ -89,7 +90,7 @@ const PAGE: str = r#"
     </div>
     <div class="bar">
       <input class="search" type="search" bind="search" placeholder="Search by name">
-      <select bind="kind">
+      <select aria-label="Kind" bind="kind">
         <option value="all">Every kind</option>
         <option value="tools">Tools</option>
         <option value="paint">Paint</option>
@@ -103,7 +104,7 @@ const PAGE: str = r#"
           <tr each="r in rows" key="r.id">
             <td>{r.name}</td><td>{r.kind}</td>
             <td class="number" class:low="r.low">{r.stock}</td><td class="number">{r.price}</td>
-            <td class="number"><button class="plain edit" onclick="edit({r.id})">Edit</button><button class="plain delete" onclick="ask({r.id})">Delete</button></td>
+            <td class="number"><button class="plain edit" aria-label="Edit {r.name}" onclick="edit({r.id})">Edit</button><button class="plain delete" aria-label="Delete {r.name}" onclick="ask({r.id})">Delete</button></td>
           </tr>
         </tbody>
       </table>

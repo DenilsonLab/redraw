@@ -1,16 +1,16 @@
 # Components to copy
 
-The controls of HTML come ready: see "Elements" in [GUIDE.md](GUIDE.md). These are the pieces that people build with them. Each has three parts:
+The controls of HTML come ready: see "Elements" in [GUIDE.md](GUIDE.md). For a table with search and a form to add and edit, copy from [`inventory`](https://github.com/DenilsonLab/redraw/blob/main/examples/desktop/inventory/main.blood), a whole program. These are the pieces that people build. Each has three parts:
 
 1. The HTML and its CSS, for the page.
 2. Fields for the state, which go in the struct.
 3. Lines for the `match e.name` of `on`, and any function they need.
 
-They use the variables of the theme, so they work in light and dark. All of them run in [`examples/desktop/gallery`](../examples/desktop/gallery/main.blood), and a test checks that this page and that program say the same.
+They use the variables of the theme, so they work in light and dark. They also say their part to screen readers: keep their `aria-label`, `aria-pressed` and `role` when you copy them. All of them run in [`examples/desktop/gallery`](https://github.com/DenilsonLab/redraw/blob/main/examples/desktop/gallery/main.blood), and a test checks that this page and that program say the same.
 
 | Controls | Components |
 |---|---|
-| ![Buttons, fields, choices, sliders and a table](../docs/ui-controls.png) | ![Menu, switches, chart, folds and a calendar](../docs/ui-components.png) |
+| ![Buttons, fields, choices, sliders and a table](https://raw.githubusercontent.com/DenilsonLab/redraw/main/docs/ui-controls.png) | ![Menu, switches, chart, folds and a calendar](https://raw.githubusercontent.com/DenilsonLab/redraw/main/docs/ui-components.png) |
 
 - [Tabs](#tabs)
 - [Menu](#menu)
@@ -37,8 +37,8 @@ The tab is a field of the state, and each part of the page exists only on its ta
   .tab.on { color: var(--text); border-bottom: 2px solid var(--accent); }
 </style>
 <div class="tabs">
-  <button class="plain tab" class:on="tab == 'controls'" onclick="tab(controls)">Controls</button>
-  <button class="plain tab" class:on="tab == 'components'" onclick="tab(components)">Components</button>
+  <button class="plain tab" class:on="tab == 'controls'" aria-pressed="{tab == 'controls'}" onclick="tab(controls)">Controls</button>
+  <button class="plain tab" class:on="tab == 'components'" aria-pressed="{tab == 'components'}" onclick="tab(components)">Components</button>
 </div>
 ```
 
@@ -115,7 +115,7 @@ Needs `tick_ms: 500` in `Window`. Call `a.say("Saved")` from any event.
 <style>
   .notice { position: fixed; left: 20px; bottom: 20px; z-index: 20; padding: 10px 16px; border-radius: 8px; background: var(--text); color: var(--bg); }
 </style>
-<div class="notice" if="notice">{notice}</div>
+<div class="notice" role="alert" if="notice">{notice}</div>
 ```
 
 ```blood
@@ -146,7 +146,7 @@ For a plain check box, `<input type="checkbox" bind="wifi">` is enough and needs
   .track span { width: 16px; height: 16px; border-radius: 8px; background: #ffffff; }
 </style>
 <div class="switch">
-  <button class="track" class:on="wifi" onclick="wifi" title="Wi-Fi"><span></span></button>
+  <button class="track" class:on="wifi" aria-pressed="{wifi}" aria-label="Wi-Fi" onclick="wifi"><span></span></button>
   <span>Wi-Fi</span>
 </div>
 ```
@@ -166,9 +166,9 @@ wifi: bool = true
   .choice .on { background: var(--surface); box-shadow: 0 1px 3px var(--shade); }
 </style>
 <div class="choice">
-  <button class="plain" class:on="view == 'day'" onclick="view(day)">Day</button>
-  <button class="plain" class:on="view == 'week'" onclick="view(week)">Week</button>
-  <button class="plain" class:on="view == 'year'" onclick="view(year)">Year</button>
+  <button class="plain" class:on="view == 'day'" aria-pressed="{view == 'day'}" onclick="view(day)">Day</button>
+  <button class="plain" class:on="view == 'week'" aria-pressed="{view == 'week'}" onclick="view(week)">Week</button>
+  <button class="plain" class:on="view == 'year'" aria-pressed="{view == 'year'}" onclick="view(year)">Year</button>
 </div>
 ```
 
@@ -192,7 +192,7 @@ The text of the mistake is the condition: empty means there is none.
 <form class="field" onsubmit="send">
   <label for="mail">Mail</label>
   <input id="mail" bind="mail" class:wrong="mail_error">
-  <small if="mail_error">{mail_error}</small>
+  <small role="alert" if="mail_error">{mail_error}</small>
   <button type="submit">Send</button>
 </form>
 ```
@@ -259,7 +259,7 @@ struct Part { name: str, value: i64, size: i64 }
   .fold p { margin: 0 0 10px; color: var(--muted); }
 </style>
 <div class="fold" each="q in questions" key="q.id">
-  <button class="plain" onclick="fold({q.id})"><span>{q.title}</span><span if="q.open">-</span><span if="!q.open">+</span></button>
+  <button class="plain" aria-pressed="{q.open}" aria-label="{q.title}" onclick="fold({q.id})"><span>{q.title}</span><span if="q.open">-</span><span if="!q.open">+</span></button>
   <p if="q.open">{q.text}</p>
 </div>
 ```
@@ -277,7 +277,7 @@ questions: Vec<Question> = []
   .line { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 </style>
 <div class="line">
-  <button onclick="add(-1)" disabled="{count == 0}">-</button><b>{count}</b><button onclick="add(1)">+</button>
+  <button onclick="add(-1)" aria-label="One less" disabled="{count == 0}">-</button><b>{count}</b><button onclick="add(1)" aria-label="One more">+</button>
 </div>
 ```
 
@@ -330,12 +330,12 @@ pages: i64 = 5
   <div class="away" if="picking" onclick="pick" shortcut="escape"></div>
   <div class="month" if="picking">
     <header>
-      <button class="plain" onclick="month(-1)">&lt;</button><b>{month_name} {year}</b><button class="plain" onclick="month(1)">&gt;</button>
+      <button class="plain" aria-label="Month before" onclick="month(-1)">&lt;</button><b>{month_name} {year}</b><button class="plain" aria-label="Next month" onclick="month(1)">&gt;</button>
     </header>
     <div class="grid">
       <small>Mo</small><small>Tu</small><small>We</small><small>Th</small><small>Fr</small><small>Sa</small><small>Su</small>
       <span each="b in blanks"></span>
-      <button class="plain" each="d in days" class:on="d.on" onclick="day({d.n})">{d.n}</button>
+      <button class="plain" each="d in days" class:on="d.on" aria-pressed="{d.on}" onclick="day({d.n})">{d.n}</button>
     </div>
   </div>
 </div>

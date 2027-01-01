@@ -15,7 +15,7 @@ Un lienzo es un slice `[u32]` con un número por píxel, más un `Size`. La memo
    ```blood
    Package {
        name: "hello"
-       deps: [Dep { name: "redraw", source: .Git { url: "https://github.com/DenilsonLab/redraw.git", tag: "v0.5.0", path: "redraw" }, caps: [] }]
+       deps: [Dep { name: "redraw", source: .Git { url: "https://github.com/DenilsonLab/redraw.git", tag: "v0.6.0", path: "redraw" }, caps: [] }]
    }
    ```
 
