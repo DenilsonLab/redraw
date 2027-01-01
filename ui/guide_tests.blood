@@ -114,5 +114,19 @@ test "the skill has the same guides. If this fails, run sh skills/update.sh" {
         for name in ["GUIDE.md", "COMPONENTS.md"] {
             assert std.sys.Fs.read_text("skills/redraw/references/$name")? == std.sys.Fs.read_text("ui/$name")?
         }
+        assert std.sys.Fs.read_text("skills/redraw/references/inventory.blood")? == std.sys.Fs.read_text("examples/desktop/inventory/main.blood")?
+    }
+}
+
+test "a picture shows the page as it is in the test, and events can carry an argument" {
+    provide { std.sys.Host } {
+        let items: Vec<Todo> = [Todo { id: i, text: "row $i", done: false } for i in 1i64..30i64]
+        let t = Tester.sized("<div style='height: 100px; overflow: auto'><p each='i in items' key='i.id'>{i.text}</p></div>", Demo { items: move items }, Window { w: 200, h: 120 })
+        let before = t.picture()
+        assert before == t.picture()
+        t.scroll(50, 50, 60.0)
+        assert before != t.picture()
+        t.send("open(3)", on)
+        assert t.state.log == "open:3:;"
     }
 }

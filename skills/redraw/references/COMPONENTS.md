@@ -1,6 +1,6 @@
 # Components to copy
 
-The controls of HTML come ready: see "Elements" in [GUIDE.md](GUIDE.md). These are the pieces that people build with them. Each has three parts:
+The controls of HTML come ready: see "Elements" in [GUIDE.md](GUIDE.md). For a table with search and a form to add and edit, copy from [`inventory`](https://github.com/DenilsonLab/redraw/blob/main/examples/desktop/inventory/main.blood), a whole program. These are the pieces that people build. Each has three parts:
 
 1. The HTML and its CSS, for the page.
 2. Fields for the state, which go in the struct.

@@ -537,15 +537,20 @@ priv fn Page.stuck_above(p: Page, up: u32, n: u32) -> f32 {
 
 // Doing things
 
-/// Reports an event if the node has this attribute: `onclick="remove(3)"` is "remove" with "3".
+/// The event that `remove(3)` names: "remove" with "3".
+fn event_of(call: str, move value: str) -> Event {
+    let open = call.find("(") ?? call.len()
+    let arg = if open < call.len() && call.ends_with(")") { call[open + 1..call.len() - 1].trim() } else { "" }
+    if arg.len() >= 2 && ((arg.starts_with("'") && arg.ends_with("'")) || (arg.starts_with("\"") && arg.ends_with("\""))) { arg = arg[1..arg.len() - 1].clone() }
+    Event { name: call[0..open].trim(), arg: move arg, value: move value }
+}
+
+/// Reports an event if the node has this attribute, such as `onclick="remove(3)"`.
 fn Page.emit(mut p: Page, n: u32, attr: str) -> bool {
     let .Some(raw) = p.doc.dom.attr(n, attr) else { return false }
     let call = raw.trim()
     if call.len() == 0 { return false }
-    let open = call.find("(") ?? call.len()
-    let arg = if open < call.len() && call.ends_with(")") { call[open + 1..call.len() - 1].trim() } else { "" }
-    if arg.len() >= 2 && ((arg.starts_with("'") && arg.ends_with("'")) || (arg.starts_with("\"") && arg.ends_with("\""))) { arg = arg[1..arg.len() - 1].clone() }
-    p.events.push(Event { name: call[0..open].trim(), arg: move arg, value: p.doc.dom.held(n) })
+    p.events.push(event_of(call, p.doc.dom.held(n)))
     true
 }
 

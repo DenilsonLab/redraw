@@ -203,8 +203,9 @@ priv fn Page.tell(p: Page, mut t: Teller, n: u32, parent: i64) {
         .Table => { let me = p.add(mut t, n, .Table, label ?? "", parent); p.tell_inside(mut t, n, me); return }
         .Row => { let me = p.add(mut t, n, .Row, "", parent); p.tell_inside(mut t, n, me); return }
         .Cell => {
+            // What a cell with buttons holds is told by them.
             let parts = p.has_parts(n)
-            let me = p.add(mut t, n, if node.tag == "th" { .Header } else { .Cell }, squeeze(p.said(n)), parent)
+            let me = p.add(mut t, n, if node.tag == "th" { .Header } else { .Cell }, if p.has_controls(n) { "" } else { squeeze(p.said(n)) }, parent)
             if parts { p.tell_inside(mut t, n, me) }
             return
         }
