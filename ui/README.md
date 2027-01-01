@@ -4,7 +4,7 @@
 
 Redraw UI is the desktop part of [Redraw](../README.md). Desktop windows for [Blood](https://blood-lang.org), described with HTML and CSS. No browser, no JavaScript and no other libraries: the HTML and CSS readers, the layout, the fonts, the drawing and the connection to the screen are all Blood code in this folder and in [`redraw`](../redraw/README.md).
 
-![A stock manager with a side bar, figures, a search box and a table](../docs/ui-inventory.png)
+![A stock manager with a side bar, figures, a search box and a table](../docs/ui-demo.gif)
 
 It works on Linux, on X11 and on Wayland desktops through XWayland, and on Windows 10 (1703) or later. The same program runs on both without changes. The Windows version has been tested in detail with Wine, and its demos also open and work on a real Windows.
 
@@ -133,7 +133,21 @@ A new system only needs a file like `win.blood`.
 
 On Linux the program speaks with the display through a socket and calls no foreign function. On Windows the only way to a window is to call the system, so `win.blood` calls `user32`, `gdi32`, `comdlg32`, `kernel32`, `oleaut32` and `uiautomationcore`, which every Windows has. That is why programs write `allow_ffi: true` and provide `redraw_ui.Desktop`. There is no C code.
 
-Blood has an official `ui` package that draws with the GPU and needs `wgpu-native`. Redraw UI needs only the processor and what a Linux desktop or Windows already has.
+### Or Blood's own `ui`?
+
+Blood has an official `ui` package, and they suit different programs:
+
+| | Redraw UI | Blood's `ui` |
+|---|---|---|
+| You write | HTML and CSS | Blood code that describes each frame |
+| Draws with | The processor | The GPU |
+| Linux | Nothing to install | Needs a Vulkan driver, `wgpu-native` and other packages |
+| Windows | Yes | Experimental |
+| macOS, phones, browsers | No | Yes |
+| Animation, and typing Chinese, Japanese or Korean | No | Yes, depending on the system |
+| Screen readers | Linux and Windows | Not on Linux |
+
+As of Blood 0.0.29. Use the official one for macOS, phones or animation, and this one for tools with forms and tables that open on any Linux desktop or Windows.
 
 ## Limitations
 

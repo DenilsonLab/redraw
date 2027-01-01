@@ -4,7 +4,7 @@
 
 Redraw UI es la parte de escritorio de [Redraw](../README.es.md). Ventanas de escritorio para [Blood](https://blood-lang.org), descritas con HTML y CSS. Sin navegador, sin JavaScript y sin otras librerías: los lectores de HTML y CSS, la colocación, las letras, el dibujo y la conexión con la pantalla son código Blood de esta carpeta y de [`redraw`](../redraw/README.es.md).
 
-![Un programa de inventario con menú lateral, cifras, buscador y tabla](../docs/ui-inventory.png)
+![Un programa de inventario con menú lateral, cifras, buscador y tabla](../docs/ui-demo.gif)
 
 Funciona en Linux, con X11 y también en escritorios Wayland gracias a XWayland, y en Windows 10 (1703) o posterior. El mismo programa sirve para los dos sin cambios. La versión de Windows está probada a fondo con Wine, y sus demos también se abren y funcionan en un Windows real.
 
@@ -131,7 +131,21 @@ Cada archivo hace una cosa, y solo los últimos saben de ventanas:
 
 Otro sistema solo necesita un archivo como `win.blood`.
 
-Blood tiene un paquete oficial `ui` que dibuja con la tarjeta gráfica y necesita `wgpu-native`. Redraw UI solo necesita el procesador y lo que ya trae un escritorio Linux o Windows.
+### ¿O el `ui` de Blood?
+
+Blood tiene un paquete oficial `ui`, y cada uno sirve para programas distintos:
+
+| | Redraw UI | El `ui` de Blood |
+|---|---|---|
+| Escribes | HTML y CSS | Código Blood que describe cada imagen |
+| Dibuja con | El procesador | La tarjeta gráfica |
+| Linux | Nada que instalar | Necesita un controlador Vulkan, `wgpu-native` y otros paquetes |
+| Windows | Sí | Experimental |
+| macOS, teléfonos y navegadores | No | Sí |
+| Animaciones, y escribir en chino, japonés o coreano | No | Sí, según el sistema |
+| Lectores de pantalla | Linux y Windows | En Linux no |
+
+Con Blood 0.0.29. Usa el oficial para macOS, teléfonos o animaciones, y este para herramientas con formularios y tablas que se abran en cualquier escritorio Linux o en Windows.
 
 En Linux el programa habla con la pantalla por un socket y no llama a ninguna función ajena. En Windows la única forma de tener una ventana es llamar al sistema, así que `win.blood` llama a `user32`, `gdi32`, `comdlg32`, `kernel32`, `oleaut32` y `uiautomationcore`, que están en todos los Windows. Por eso los programas escriben `allow_ffi: true` y entregan `redraw_ui.Desktop`. No hay código C.
 
