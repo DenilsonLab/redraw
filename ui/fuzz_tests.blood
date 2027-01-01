@@ -1,10 +1,10 @@
 /// Broken pages and random input must never stop a program.
 namespace redraw_ui
 
-priv const EVERYTHING: str = r#"<style>.a { display: grid; grid-template-columns: repeat(2, 1fr) 40px; gap: 4px } .b { position: absolute; right: 0; opacity: 0.5 } b { float: x } p { color: var(--x, red); padding: 1em 2% }</style>
+priv const EVERYTHING: str = r#"<style>.a { display: grid; grid-template-columns: repeat(2, 1fr) 40px; gap: 4px } .b { position: absolute; right: 0; opacity: 0.5 } b { float: x } th, h1 { position: sticky; top: 0 } p { color: var(--x, red); padding: 1em 2% }</style>
 <h1 class:on="n > 2 || dark" title="tip">{name} {items.length}</h1><div class="a" style="overflow: auto; height: 80px"><p each="i, k in items" key="i.id">{k} {i.text}<input bind="i.text"><input type="checkbox" bind="i.done"></p></div>
 <form onsubmit="add"><input id="q" bind="draft" maxlength="9"><input type="number" bind="n"><textarea bind="name"></textarea><select bind="size"><option value="s">S</option><option value="m">M</option></select><input type="range" bind="level"><button shortcut="ctrl+k">Go</button></form>
-<table><tr><td colspan="2">x</td></tr><tr><td>1</td><td>2</td></tr></table><button class="b" onclick="ask">Ask</button><dialog if="asking" onclose="ask"><button onclick="ask">Ok</button></dialog><ul><li each="i in items" onclick="toggle({i.id})">{i.text}</li></ul><button onclick="remove(1)">Remove</button>"#
+<table><tr><th>h</th></tr><tr><td colspan="2">x</td></tr><tr><td>1</td><td>2</td></tr></table><button class="b" onclick="ask">Ask</button><dialog if="asking" onclose="ask"><button onclick="ask">Ok</button></dialog><ul><li each="i in items" onclick="toggle({i.id})">{i.text}</li></ul><button onclick="remove(1)">Remove</button>"#
 
 priv fn next(mut seed: u32) -> u64 {
     seed = seed.wrapping_mul(1664525).wrapping_add(1013904223)

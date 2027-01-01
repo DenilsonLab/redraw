@@ -507,6 +507,8 @@ fn Page.reveal(mut p: Page, n: u32) {
             let top = y - oy - 8.0
             let bottom = y - oy + b.h + 8.0
             let tall = p.l.boxes[up.to_u64()].h
+            // What sticks to the top would hide it.
+            top -= p.stuck_above(up, n)
             let new = if top < sy { top } else if bottom > sy + tall { std.num.min(bottom - tall, top) } else { sy }
             if new != sy { p.set_scroll(up, sx, std.num.max(new, 0.0f32)) }
             y -= new - sy
@@ -515,6 +517,19 @@ fn Page.reveal(mut p: Page, n: u32) {
         up = p.doc.dom.node(up).parent
     }
     let _ = x
+}
+
+/// The height that sticky boxes cover at the top of a box that scrolls.
+priv fn Page.stuck_above(p: Page, up: u32, n: u32) -> f32 {
+    let most: f32 = 0.0
+    let i = up + 1
+    while i.to_u64() < p.doc.dom.nodes.len() && p.doc.dom.is_in(i, up) {
+        if p.doc.dom.node(i).el != .Text && p.doc.look(i).position == .Sticky && !p.doc.dom.is_in(n, i) && n != i {
+            if p.doc.look(i).inset[0].of(0.0) is .Some(v) { most = std.num.max(most, v + p.l.boxes[i.to_u64()].h) }
+        }
+        i += 1
+    }
+    most
 }
 
 // Doing things

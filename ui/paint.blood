@@ -52,7 +52,11 @@ struct Typing { node: u32 = 0xffffffff, anchor: u64 = 0, caret: u64 = 0, slide: 
 struct Eye { scroll: Vec<(f32, f32)>, typing: Typing, w: f32, h: f32 }
 
 @derive(Copy)
-struct Layer { z: i32, node: u32, x: f32, y: f32, clip: Area, fade: f32 }
+struct Layer {
+    z: i32, node: u32, x: f32, y: f32, clip: Area, fade: f32
+    /// The inside of the closest box that scrolls, where sticky boxes stay.
+    view: Area = Area {}
+}
 
 struct Painter { list: List, layers: Vec<Layer>, holds_out: Vec<bool> }
 
@@ -62,13 +66,22 @@ fn List.build(doc: Doc, l: Layout, eye: Eye) -> List {
         let up = out.0
         while up != NONE && !p.holds_out[up.to_u64()] { p.holds_out[up.to_u64()] = true; up = doc.dom.node(up).parent }
     }
+    let has_sticky = false
+    for k in doc.styles.looks { if k.position == .Sticky { has_sticky = true } }
+    if has_sticky {
+        for i in 0..doc.dom.nodes.len() {
+            if doc.dom.nodes[i].el == .Text || doc.look(i.to_u32()).position != .Sticky { continue }
+            let up = i.to_u32()
+            while up != NONE && !p.holds_out[up.to_u64()] { p.holds_out[up.to_u64()] = true; up = doc.dom.node(up).parent }
+        }
+    }
     let all = Area { x1: whole(eye.w), y1: whole(eye.h) }
     // The background of the page covers the whole window.
     let back: u32 = 0xffffffff
     let body = doc.dom.node(0).last
     if doc.look(0).background != 0 { back = doc.look(0).background } else if body != NONE && doc.look(body).background != 0 { back = doc.look(body).background }
     p.list.round(all, all, [0.0, 0.0, 0.0, 0.0], back | 0xff000000)
-    p.stack(doc, l, eye, Layer { z: 0, node: 0, x: 0.0, y: 0.0, clip: all, fade: 1.0 })
+    p.stack(doc, l, eye, Layer { z: 0, node: 0, x: 0.0, y: 0.0, clip: all, fade: 1.0, view: all })
     let Painter { list, .. } = move p
     move list
 }
@@ -104,7 +117,14 @@ priv fn faded(color: u32, fade: f32) -> u32 {
 fn Painter.stack(mut p: Painter, doc: Doc, l: Layout, eye: Eye, at: Layer) {
     let from = p.layers.len()
     p.node(doc, l, eye, at)
-    let mine: Vec<Layer> = [p.layers[i] for i in from..p.layers.len()]
+    p.float(doc, l, eye, from, false)
+}
+
+/// Paints the layers from number `from` on: all of them, or only the sticky ones.
+fn Painter.float(mut p: Painter, doc: Doc, l: Layout, eye: Eye, from: u64, sticky: bool) {
+    let mine: Vec<Layer> = [p.layers[i] for i in from..p.layers.len() if !sticky || doc.look(p.layers[i].node).position == .Sticky]
+    if mine.len() == 0 { return }
+    let rest: Vec<Layer> = [p.layers[i] for i in from..p.layers.len() if sticky && doc.look(p.layers[i].node).position != .Sticky]
     p.layers.truncate(from)
     // Insertion sort keeps the page order between equals.
     for i in 1..std.num.max(mine.len(), 1u64) {
@@ -114,6 +134,7 @@ fn Painter.stack(mut p: Painter, doc: Doc, l: Layout, eye: Eye, at: Layer) {
         mine[j] = one
     }
     for one in mine { p.stack(doc, l, eye, one) }
+    for one in rest { p.layers.push(one) }
 }
 
 fn Painter.children(mut p: Painter, doc: Doc, l: Layout, eye: Eye, n: u32, at: Layer) {
@@ -129,12 +150,45 @@ fn Painter.children(mut p: Painter, doc: Doc, l: Layout, eye: Eye, n: u32, at: L
                 // Fixed boxes ignore the scrolling of what contains them.
                 let (x, y) = l.origin(doc, n)
                 p.layers.push(Layer { x, y, clip: Area { x1: whole(eye.w), y1: whole(eye.h) }, ..one })
+            } else if k.position == .Sticky {
+                let (dx, dy) = l.stuck(doc, n, c, at)
+                p.layers.push(Layer { x: at.x + dx, y: at.y + dy, ..one })
             } else if k.position == .Absolute || (k.has_z && k.position == .Relative) {
                 p.layers.push(one)
             } else { p.node(doc, l, eye, one) }
         }
         c = next
     }
+}
+
+/// How far a sticky box moves from its place to stay in view, without leaving what contains it.
+/// `n` is its parent, and `at` the layer of the parent's contents.
+fn Layout.stuck(l: Layout, doc: Doc, n: u32, c: u32, at: Layer) -> (f32, f32) {
+    let k = doc.look(c)
+    let b = l.boxes[c.to_u64()]
+    // Rows and headers of a table stay while any of the table is in view.
+    let (up, ux, uy) = (n, at.x, at.y)
+    while up != 0 {
+        match doc.look(up).display { .Row | .RowGroup => {}, _ => break }
+        ux -= l.boxes[up.to_u64()].x
+        uy -= l.boxes[up.to_u64()].y
+        up = doc.dom.node(up).parent
+    }
+    let whole_box = l.boxes[up.to_u64()]
+    let (x, y) = (at.x + b.x, at.y + b.y)
+    let (wide, tall) = ((at.view.x1 - at.view.x0).to_f32(), (at.view.y1 - at.view.y0).to_f32())
+    let dx = stick(x, b.w, k.inset[3].of(wide), k.inset[1].of(wide), at.view.x0.to_f32(), at.view.x1.to_f32(), ux, ux + std.num.max(whole_box.w, whole_box.inner_w))
+    let dy = stick(y, b.h, k.inset[0].of(tall), k.inset[2].of(tall), at.view.y0.to_f32(), at.view.y1.to_f32(), uy, uy + std.num.max(whole_box.h, whole_box.inner_h))
+    (dx, dy)
+}
+
+/// The same for one direction: a box at `from`, in a view and in what contains it.
+priv fn stick(from: f32, size: f32, near: Option<f32>, far: Option<f32>, view0: f32, view1: f32, low: f32, high: f32) -> f32 {
+    let to = from
+    if far is .Some(v) { to = std.num.min(to, std.num.max(view1 - v - size, low)) }
+    if near is .Some(v) { to = std.num.max(to, std.num.min(view0 + v, high - size)) }
+    // A box that is bigger than what contains it stays where it is.
+    if near.is_some() && far is .None { std.num.max(to - from, 0.0f32) } else { to - from }
 }
 
 fn Painter.runs(mut p: Painter, doc: Doc, l: Layout, b: Box, at: Layer) {
@@ -189,6 +243,7 @@ fn Painter.node(mut p: Painter, doc: Doc, l: Layout, eye: Eye, at: Layer) {
     match node.el { .Select | .Area | .Field => { if node.el == .Area { p.bars(n, k, b, inner, at.clip, eye) }; return }, _ => {} }
     let clip = at.clip
     let scroll: (f32, f32) = (0.0, 0.0)
+    let floating = p.layers.len()
     let clips = k.overflow_x != .Visible || k.overflow_y != .Visible || n == 0
     if clips {
         let view = Area { x0: area.x0 + k.border[3].to_i64(), y0: area.y0 + k.border[0].to_i64(), x1: area.x1 - k.border[1].to_i64(), y1: area.y1 - k.border[2].to_i64() }
@@ -196,8 +251,12 @@ fn Painter.node(mut p: Painter, doc: Doc, l: Layout, eye: Eye, at: Layer) {
         scroll = eye.scroll[n.to_u64()]
         inner = view
     }
-    p.children(doc, l, eye, n, Layer { x: x - scroll.0, y: y - scroll.1, clip, fade, ..at })
-    if clips { p.bars(n, k, b, inner, at.clip, eye) }
+    p.children(doc, l, eye, n, Layer { x: x - scroll.0, y: y - scroll.1, clip, fade, view: if clips { inner } else { at.view }, ..at })
+    if clips {
+        // Under the scrollbars.
+        p.float(doc, l, eye, floating, true)
+        p.bars(n, k, b, inner, at.clip, eye)
+    }
 }
 
 /// Shadow, background, border and outline.

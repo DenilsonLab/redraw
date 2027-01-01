@@ -228,7 +228,7 @@ Properties and their values. *Length* is a number with a unit; *color* is `#3b82
 | `gap row-gap column-gap` | Length |
 | `grid-template-columns` | `200px 1fr auto`, `repeat(3, 1fr)` |
 | `grid-column` | `span 2`, `1 / -1` for the whole row |
-| `position` | `static relative absolute fixed` |
+| `position` | `static relative absolute fixed sticky` |
 | `top right bottom left`, `z-index` | Length; a whole number |
 | `color background accent-color` | Color |
 | `font-family` | A list of names, `sans-serif serif monospace` |
@@ -241,7 +241,9 @@ Properties and their values. *Length* is a number with a unit; *color* is `#3b82
 | `cursor` | `default pointer text move ew-resize ns-resize wait not-allowed` |
 | `list-style` | `disc none`. Also numbers, which come with `ol` |
 
-Not supported: `position: sticky`, `calc()`, gradients, background images, `float`, `transform`, transitions and animations.
+A sticky element stays in view while what contains it scrolls. To keep the header of a long table, put the table in a box with `overflow: auto` and a height, and write `th { position: sticky; top: 0; background: var(--surface) }`. It needs a background, or the rows show through.
+
+Not supported: `calc()`, gradients, background images, `float`, `transform`, transitions and animations.
 
 Attributes: `id class style title hidden tabindex`, `for name value type placeholder maxlength readonly disabled checked selected autofocus min max step rows cols`, `src alt width height`, `colspan`, `open`, and those of Template and Events. `title` shows a tip.
 

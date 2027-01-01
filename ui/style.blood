@@ -18,7 +18,7 @@ fn Len.of(l: Len, whole: f32) -> Option<f32> {
 fn Len.or_zero(l: Len, whole: f32) -> f32 { l.of(whole) ?? 0.0 }
 
 @derive(Copy, Eq, Show) enum Display { Block, Inline, InlineBlock, Flex, Grid, Table, Row, RowGroup, Cell, None }
-@derive(Copy, Eq, Show) enum Position { Static, Relative, Absolute, Fixed }
+@derive(Copy, Eq, Show) enum Position { Static, Relative, Absolute, Fixed, Sticky }
 @derive(Copy, Eq, Show) enum Align { Auto, Start, Center, End, Stretch, Baseline, Between, Around, Evenly }
 @derive(Copy, Eq, Show) enum Space { Normal, NoWrap, Pre, PreWrap }
 @derive(Copy, Eq, Show) enum Overflow { Visible, Hidden, Scroll }
@@ -251,7 +251,7 @@ priv fn check_decl(name: str, value: str) -> str {
     if s.apply(name, value, Look {}, mut out) { return "" }
     let help = match name {
         "display" => "block, inline, inline-block, flex, grid, table or none",
-        "position" => "static, relative, absolute or fixed",
+        "position" => "static, relative, absolute, fixed or sticky",
         "overflow" | "overflow-x" | "overflow-y" => "visible, hidden, auto or scroll",
         "justify-content" => "flex-start, center, flex-end, space-between, space-around or space-evenly",
         "align-items" | "align-self" => "stretch, flex-start, center, flex-end or baseline",
@@ -296,7 +296,7 @@ fn Styles.apply(mut s: Styles, name: str, value: str, parent: Look, mut o: Look)
             "none" => .None, "table" => .Table, "table-row" => .Row, "table-cell" => .Cell, "table-row-group" => .RowGroup,
             _ => return false,
         },
-        "position" => o.position = match value { "static" => .Static, "relative" => .Relative, "absolute" => .Absolute, "fixed" => .Fixed, _ => return false },
+        "position" => o.position = match value { "static" => .Static, "relative" => .Relative, "absolute" => .Absolute, "fixed" => .Fixed, "sticky" => .Sticky, _ => return false },
         "z-index" => {
             if value == "auto" { o.has_z = false; return true }
             o.z = (std.num.parse_i64(value) ?? return false).to_i32()
