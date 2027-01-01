@@ -1,0 +1,302 @@
+/// What a screen reader has to know of a page: its elements with their role, name and state, in
+/// reading order. `speak.blood` tells it to the readers of Linux, and `win_speak.blood` to those of
+/// Windows. Tests read it with `Tester.spoken`.
+namespace redraw_ui
+
+@derive(Copy, Eq, Show)
+enum Role { Dialog, Heading, Text, Alert, Button, Link, Field, Secret, Area, Check, Radio, Range, Progress, Select, Image, List, Item, Table, Row, Header, Cell }
+
+/// One element, as it is told to people who don't see the page.
+struct Voice {
+    key: u64
+    role: Role
+    name: str = ""
+    /// What a field holds, the option chosen, or a number.
+    value: str = ""
+    /// The position in the list of what contains it, or -1 for the window.
+    parent: i64 = -1
+    /// Where it is in the window. Empty if it is out of view.
+    area: Area = Area {}
+    /// Of a heading.
+    level: u8 = 0
+    checked: bool = false
+    disabled: bool = false
+    fixed: bool = false
+    focusable: bool = false
+    focused: bool = false
+    /// Limits of a range or a progress.
+    low: f64 = 0.0
+    high: f64 = 0.0
+    /// The selection of the focused field, in bytes, and its lines as the page shows them.
+    anchor: u64 = 0
+    caret: u64 = 0
+    lines: Vec<(u64, u64)> = []
+}
+
+fn Role.word(r: Role) -> str {
+    match r {
+        .Dialog => "dialog", .Heading => "heading", .Text => "text", .Alert => "alert", .Button => "button", .Link => "link",
+        .Field => "field", .Secret => "password", .Area => "field of many lines", .Check => "check box", .Radio => "radio button", .Range => "slider",
+        .Progress => "progress", .Select => "list to choose", .Image => "image", .List => "list", .Item => "item", .Table => "table", .Row => "row",
+        .Header => "column header", .Cell => "cell",
+    }
+}
+
+/// One line for tests, such as `check box "Paid", checked`.
+fn Voice.line(v: Voice) -> str {
+    let out = v.role.word()
+    if v.level > 0 { out.push(" ${v.level}") }
+    if v.name.len() > 0 { out.push(" \"${v.name}\"") }
+    if v.value.len() > 0 { out.push(" = \"${v.value}\"") }
+    if v.checked { out.push(", checked") }
+    if v.disabled { out.push(", disabled") }
+    if v.focused { out.push(", focused") }
+    out
+}
+
+/// Joins the white space of a text in single spaces.
+fn squeeze(s: str) -> str {
+    let out: Vec<str> = []
+    for w in s.replace("\n", " ").replace("\t", " ").replace("\r", " ").split(" ") { if w.len() > 0 { out.push(w.clone()) } }
+    std.text.join(out, " ")
+}
+
+struct Teller { out: Vec<Voice>, areas: Vec<Area>, labels: Vec<(u32, u32)> }
+
+fn Page.voices(p: Page) -> Vec<Voice> {
+    let t = Teller { out: [], areas: Vec.filled(p.doc.dom.nodes.len(), Area {}), labels: [] }
+    let all = p.canvas.all()
+    for h in p.list.hits {
+        // The shade behind a dialog isn't its place.
+        if p.doc.dom.node(h.0).el == .Dialog && h.1 == all { continue }
+        if t.areas[h.0.to_u64()].is_empty() { t.areas[h.0.to_u64()] = h.1 }
+    }
+    let root: u32 = 0
+    for i in 0..p.doc.dom.nodes.len() {
+        let n = i.to_u32()
+        if p.doc.dom.node(n).el == .Label { let c = p.doc.dom.labeled(n); if c != NONE { t.labels.push((c, n)) } }
+        // While a dialog is open, nothing else can be used.
+        if p.doc.dom.node(n).el == .Dialog && p.is_shown(n) { root = n }
+    }
+    if p.doc.dom.nodes.len() > 0 { p.tell(mut t, root, -1) }
+    let Teller { out, .. } = move t
+    move out
+}
+
+priv fn Page.is_mute(p: Page, n: u32) -> bool {
+    let node = p.doc.dom.node(n)
+    if node.hidden || node.el == .Break { return true }
+    node.el != .Text && (p.doc.look(n).display == .None || !p.doc.look(n).visible)
+}
+
+/// The text of a node, as it is read aloud.
+priv fn Page.said(p: Page, n: u32) -> str {
+    let node = p.doc.dom.node(n)
+    if node.el == .Text { return node.text.clone() }
+    if p.is_mute(n) { return " " }
+    if p.doc.dom.attr(n, "aria-label") is .Some(label) { return " $label " }
+    if node.el == .Image { return " ${p.doc.dom.attr(n, "alt") ?? ""} " }
+    let out = ""
+    let c = node.first
+    while c != NONE { out.push(p.said(c)); c = p.doc.dom.node(c).next }
+    if p.doc.is_inline(n) { out } else { " $out " }
+}
+
+/// Whether a node holds something that has to be told apart from its text.
+priv fn Page.has_parts(p: Page, n: u32) -> bool {
+    let c = p.doc.dom.node(n).first
+    while c != NONE {
+        let node = p.doc.dom.node(c)
+        if node.el != .Text && !p.is_mute(c) {
+            if !p.doc.is_inline(c) || p.doc.is_atom(c) || p.doc.dom.takes_focus(c) || p.doc.dom.attr(c, "onclick").is_some() || p.has_parts(c) { return true }
+        }
+        c = node.next
+    }
+    false
+}
+
+priv fn Page.has_controls(p: Page, n: u32) -> bool {
+    let c = p.doc.dom.node(n).first
+    while c != NONE {
+        if !p.is_mute(c) && (p.doc.dom.takes_focus(c) || p.doc.dom.node(c).el == .Field || p.has_controls(c)) { return true }
+        c = p.doc.dom.node(c).next
+    }
+    false
+}
+
+priv fn Page.own_name(p: Page, t: Teller, n: u32) -> str {
+    if p.doc.dom.attr(n, "aria-label") is .Some(label) { return squeeze(label) }
+    for l in t.labels { if l.0 == n { let text = squeeze(p.said(l.1)); if text.len() > 0 { return text } } }
+    for a in ["placeholder", "title"] { if p.doc.dom.attr(n, a) is .Some(text) { if text.trim().len() > 0 { return squeeze(text) } } }
+    ""
+}
+
+/// Adds a voice and returns its position.
+priv fn Page.add(p: Page, mut t: Teller, n: u32, role: Role, move name: str, parent: i64) -> i64 {
+    let node = p.doc.dom.node(n)
+    t.out.push(Voice {
+        key: node.key, role, name: move name, parent, area: t.areas[n.to_u64()], disabled: node.disabled,
+        focusable: p.doc.dom.takes_focus(n), focused: node.key == p.focus && p.focus != 0, checked: node.checked && (node.el == .Check || node.el == .Radio),
+    })
+    t.out.len().to_i64() - 1
+}
+
+priv fn Page.tell_inside(p: Page, mut t: Teller, n: u32, parent: i64) {
+    let c = p.doc.dom.node(n).first
+    while c != NONE { p.tell(mut t, c, parent); c = p.doc.dom.node(c).next }
+}
+
+priv fn Page.tell(p: Page, mut t: Teller, n: u32, parent: i64) {
+    if p.is_mute(n) { return }
+    let node = p.doc.dom.node(n)
+    let label = p.doc.dom.attr(n, "aria-label")
+    match node.el {
+        .Text => {
+            let text = squeeze(node.text)
+            if text.len() == 0 { return }
+            t.out.push(Voice { key: node.key, role: .Text, name: move text, parent, area: t.areas[node.parent.to_u64()] })
+            return
+        }
+        .Image => { let name = squeeze(p.said(n)); if name.len() > 0 { let _ = p.add(mut t, n, .Image, move name, parent) }; return }
+        .Field | .Area | .Check | .Radio | .Range | .Select | .Progress => { p.tell_control(mut t, n, parent); return }
+        .Dialog => {
+            let name = label ?? ""
+            let i = n.to_u64() + 1
+            while name.len() == 0 && i < p.doc.dom.nodes.len() && p.doc.dom.is_in(i.to_u32(), n) {
+                if heading(p.doc.dom.nodes[i].tag) > 0 { name = p.said(i.to_u32()) }
+                i += 1
+            }
+            let me = p.add(mut t, n, .Dialog, squeeze(name), parent)
+            p.tell_inside(mut t, n, me)
+            return
+        }
+        // Its text is the name of the control.
+        .Label => if p.doc.dom.labeled(n) != NONE { p.tell_controls(mut t, n, parent); return },
+        .Table => { let me = p.add(mut t, n, .Table, label ?? "", parent); p.tell_inside(mut t, n, me); return }
+        .Row => { let me = p.add(mut t, n, .Row, "", parent); p.tell_inside(mut t, n, me); return }
+        .Cell => {
+            let parts = p.has_parts(n)
+            let me = p.add(mut t, n, if node.tag == "th" { .Header } else { .Cell }, squeeze(p.said(n)), parent)
+            if parts { p.tell_inside(mut t, n, me) }
+            return
+        }
+        .Item => {
+            let parts = p.has_parts(n)
+            let me = p.add(mut t, n, .Item, squeeze(p.said(n)), parent)
+            if parts { p.tell_inside(mut t, n, me) }
+            return
+        }
+        _ => {}
+    }
+    if p.doc.dom.attr(n, "role") == .Some("alert") {
+        let me = p.add(mut t, n, .Alert, squeeze(p.said(n)), parent)
+        if p.has_parts(n) { p.tell_inside(mut t, n, me) }
+        return
+    }
+    if heading(node.tag) > 0 && !p.has_controls(n) {
+        let me = p.add(mut t, n, .Heading, squeeze(p.said(n)), parent)
+        t.out[me.to_u64()].level = heading(node.tag)
+        return
+    }
+    if node.el == .Button || p.doc.dom.attr(n, "onclick").is_some() {
+        if node.el == .Button || !p.has_controls(n) {
+            let name = squeeze(p.said(n))
+            // A sign such as × says less than the tip.
+            if label.is_none() && (name.len() == 0 || !has_letters(name)) { if p.doc.dom.attr(n, "title") is .Some(tip) { name = squeeze(tip) } }
+            let _ = p.add(mut t, n, if node.tag == "a" { .Link } else { .Button }, move name, parent)
+            return
+        }
+    }
+    if node.tag == "ul" || node.tag == "ol" { let me = p.add(mut t, n, .List, label ?? "", parent); p.tell_inside(mut t, n, me); return }
+    if n != 0 && !p.has_parts(n) {
+        let text = squeeze(p.said(n))
+        if text.len() > 0 { let _ = p.add(mut t, n, .Text, move text, parent) }
+        return
+    }
+    p.tell_inside(mut t, n, parent)
+}
+
+/// Only the controls inside a label, and not its text.
+priv fn Page.tell_controls(p: Page, mut t: Teller, n: u32, parent: i64) {
+    let c = p.doc.dom.node(n).first
+    while c != NONE {
+        if p.doc.dom.takes_focus(c) || p.doc.dom.node(c).el == .Field { p.tell(mut t, c, parent) } else if p.doc.dom.node(c).el != .Text { p.tell_controls(mut t, c, parent) }
+        c = p.doc.dom.node(c).next
+    }
+}
+
+priv fn Page.tell_control(p: Page, mut t: Teller, n: u32, parent: i64) {
+    let node = p.doc.dom.node(n)
+    let role: Role = match node.el { .Area => .Area, .Check => .Check, .Radio => .Radio, .Range => .Range, .Select => .Select, .Progress => .Progress, _ => if p.doc.dom.attr(n, "type") == .Some("password") { .Secret } else { .Field } }
+    let me = p.add(mut t, n, role, p.own_name(t, n), parent).to_u64()
+    match node.el {
+        .Check | .Radio => return,
+        .Range | .Progress => {
+            t.out[me].value = node.value.clone()
+            t.out[me].low = p.doc.dom.number(n, "min", 0.0)
+            t.out[me].high = p.doc.dom.number(n, "max", if node.el == .Progress { 1.0 } else { 100.0 })
+        }
+        .Select => {
+            for o in p.doc.dom.options(n) { if p.doc.dom.node(o).checked { t.out[me].value = squeeze(p.doc.dom.inner_text(o)) } }
+            // The option that the arrows are on.
+            if p.popup is .Some(q) { if q.key == node.key && q.hot < q.options.len() { t.out[me].value = q.options[q.hot].1.clone() } }
+        }
+        _ => {
+            t.out[me].fixed = p.doc.dom.attr(n, "readonly").is_some()
+            let text = node.value.clone()
+            if role == .Secret { text = std.text.repeat("*", letters_to(node.value, node.value.len())) }
+            if node.key == p.focus {
+                t.out[me].anchor = if role == .Secret { letters_to(node.value, p.typing.anchor) } else { p.typing.anchor }
+                t.out[me].caret = if role == .Secret { letters_to(node.value, p.typing.caret) } else { p.typing.caret }
+                if role == .Area { t.out[me].lines = p.typed_lines(n) }
+            }
+            t.out[me].value = move text
+        }
+    }
+}
+
+priv fn heading(tag: str) -> u8 { if tag.len() == 2 && tag.byte(0) == 'h' && tag.byte(1) >= '1' && tag.byte(1) <= '6' { tag.byte(1) - '0' } else { 0 } }
+
+priv fn has_letters(s: str) -> bool {
+    for i in 0..s.len() {
+        let c = s.byte(i) | 32
+        // Signs such as × and ✕ start with these bytes; letters with accents don't.
+        if (c >= 'a' && c <= 'z') || (s.byte(i) >= '0' && s.byte(i) <= '9') || (s.byte(i) >= 0xc3 && s.byte(i) < 0xe0 && !s.contains("×") && !s.contains("÷")) || s.byte(i) >= 0xe3 { return true }
+    }
+    false
+}
+
+/// How many characters there are before a byte of a text.
+fn letters_to(s: str, at: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..std.num.min(at, s.len()) { if (s.byte(i) & 0xc0) != 0x80 { n += 1 } }
+    n
+}
+
+/// The byte where character number `n` starts.
+fn byte_of(s: str, n: u64) -> u64 {
+    let left = n
+    let i: u64 = 0
+    while i < s.len() && left > 0 { i = next_place(s, i); left -= 1 }
+    i
+}
+
+// What a screen reader can do to the page
+
+/// Does what a click does.
+fn Page.use_by_key(mut p: Page, key: u64) {
+    p.settle()
+    let n = p.doc.dom.by_key(key)
+    if n == NONE || !p.is_shown(n) { return }
+    if p.doc.dom.takes_focus(n) { p.set_focus(n, true) }
+    p.reveal(n)
+    p.activate(n)
+}
+
+fn Page.focus_by_key(mut p: Page, key: u64) {
+    p.settle()
+    let n = p.doc.dom.by_key(key)
+    if n == NONE || !p.doc.dom.takes_focus(n) || !p.is_shown(n) { return }
+    p.set_focus(n, true)
+    p.reveal(n)
+}

@@ -74,6 +74,8 @@ struct Page {
     seen: Vec<u64> = []
     copied: Option<str> = .None
     wants_paste: bool = false
+    /// Grows when the contents change, also if nothing looks different.
+    revision: u64 = 0
     idle_ms: u64 = 0
     tip: bool = false
 }
@@ -155,6 +157,7 @@ fn Page.settle(mut p: Page) {
 }
 
 fn Page.rebuild(mut p: Page) {
+    p.revision += 1
     p.doc.dom = Dom.build(p.template, p.data)
     for one in p.doc.dom.problems {
         let new = p.problems.len() < 50

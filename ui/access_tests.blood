@@ -1,0 +1,45 @@
+namespace redraw_ui
+
+test "a page is told in order, with names and states" {
+    let page = r#"<div class="x"><h1>Shop <b>one</b></h1><p>Two <i>small</i>
+      words</p><button onclick="a" title="Close">×</button><button onclick="a"><img src="x.png" alt="Print"> now</button></div>
+      <label>Name <input bind="name"></label><label for="d">Dark</label><input id="d" type="checkbox" bind="dark" disabled>
+      <input type="password" value="añb" placeholder="Key"><input type="range" aria-label="Level" min="1" max="9" value="3">
+      <label>Size <select bind="size"><option value="s">Small</option><option value="m">Medium</option></select></label>
+      <table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td><button onclick="a">Edit</button></td></tr></table>
+      <ul><li each="i in items" key="i.id">{i.text}</li></ul><p role="alert">Saved</p><p hidden>no</p><p style="display: none">no</p><a onclick="a">More</a>"#
+    let t = Tester.new(page, Demo { name: "Ana", size: "m", items: [Todo { id: 1, text: "one", done: false }] })
+    assert t.problems() == ""
+    t.press("tab", on)
+    let want = r#"heading 1 "Shop one"
+text "Two small words"
+button "Close", focused
+button "Print now"
+field "Name" = "Ana"
+check box "Dark", disabled
+password "Key" = "***"
+slider "Level" = "3"
+list to choose "Size" = "Medium"
+table
+  row
+    column header "A"
+    column header "B"
+  row
+    cell "1"
+    cell "Edit"
+      button "Edit"
+list
+  item "one"
+alert "Saved"
+link "More""#
+    assert t.spoken() == want
+}
+
+test "only the dialog is told while it is open" {
+    let t = Tester.new("<p>x</p><dialog if=dark><h3>Sure?</h3><p>It goes away.</p><button onclick=go>Yes</button></dialog>", Demo { dark: true })
+    assert t.spoken() == "dialog \"Sure?\"\n  heading 3 \"Sure?\"\n  text \"It goes away.\"\n  button \"Yes\", focused"
+    let voices = t.page.voices()
+    t.page.use_by_key(voices[3].key)
+    pump(mut t.page, mut t.state, mut t.ctl, on)
+    assert t.state.log == "go::;"
+}

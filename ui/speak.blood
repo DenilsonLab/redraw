@@ -1,0 +1,611 @@
+/// Tells the page to the screen readers of Linux, such as Orca. They ask for the elements of a
+/// program through the accessibility bus of the desktop (AT-SPI), and the program tells them what
+/// changes. With no bus, nothing happens.
+namespace redraw_ui
+
+priv const PLACE: str = "/org/a11y/atspi/accessible/"
+priv const FACE: str = "org.a11y.atspi."
+
+@derive(Copy, Eq)
+enum Stage { Off, Finding, Joining, On }
+
+struct Speaker {
+    fd: Option<std.os.Fd> = .None
+    /// How many times it has connected: a new socket can have the number of the last one.
+    count: u32 = 0
+    rx: std.bytes.Bytes
+    tx: std.bytes.Bytes
+    stage: Stage = .Off
+    /// The lines of text that come before the messages were read.
+    greeted: bool = false
+    serial: u32 = 0
+    /// The name of this program in the bus.
+    name: str = ""
+    /// What contains this program.
+    desktop: str = ""
+    desktop_path: str = ""
+    title: str = ""
+    voices: Vec<Voice> = []
+    /// Whether the window has the keyboard, and what the readers know about it.
+    active: bool = false
+    told_active: bool = false
+    w: i64 = 0
+    h: i64 = 0
+    /// Where the window is on the screen.
+    x: i64 = 0
+    y: i64 = 0
+    number: i64 = 0
+}
+
+fn Speaker.new() -> Speaker { Speaker { rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new() } }
+
+/// Connects to the bus of the session, which knows where the one for accessibility is.
+fn Speaker.start(mut s: Speaker) needs { std.sys.Unix, std.sys.Net, std.sys.Env } {
+    if std.sys.Env.var("REDRAW_UI_SPEAK") == .Some("0") { return }
+    if std.sys.Env.var("AT_SPI_BUS_ADDRESS") is .Some(known) { s.join(known); return }
+    let path = bus_path(std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "")
+    if path.len() == 0 { path = "${std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/nowhere"}/bus" }
+    if !s.connect(path) { return }
+    s.stage = .Finding
+    s.call("org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress", "", Wire.new())
+    s.flush()
+}
+
+priv fn Speaker.connect(mut s: Speaker, path: str) -> bool needs { std.sys.Unix, std.sys.Net } {
+    s.stop()
+    if path.len() == 0 { return false }
+    let fd = std.sys.Unix.connect(path) catch { _ => { return false } }
+    let old = std.mem.replace(mut s.fd, .Some(move fd))
+    if move old is .Some(other) { std.sys.Net.close_quiet(move other) }
+    s.count += 1
+    s.rx.clear()
+    s.tx.clear()
+    s.greeted = false
+    s.serial = 0
+    // The system says who this user is, so there is nothing else to prove.
+    s.tx.push_str("\0AUTH EXTERNAL\r\nDATA\r\nBEGIN\r\n")
+    s.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello", "", Wire.new())
+    true
+}
+
+fn Speaker.stop(mut s: Speaker) needs { std.sys.Net } {
+    s.stage = .Off
+    let old = std.mem.replace(mut s.fd, .None)
+    if move old is .Some(fd) { std.sys.Net.close_quiet(move fd) }
+}
+
+priv fn Speaker.join(mut s: Speaker, address: str) needs { std.sys.Unix, std.sys.Net } {
+    if !s.connect(bus_path(address)) { return }
+    s.stage = .Joining
+    s.flush()
+}
+
+fn Speaker.flush(mut s: Speaker) needs { std.sys.Net } {
+    if s.tx.len() == 0 { return }
+    let ok = true
+    if s.fd is .Some(fd) { ok = try { std.sys.Net.send(fd, s.tx)?; true } catch { _ => false } }
+    s.tx.clear()
+    if !ok { s.stop() }
+}
+
+priv fn Speaker.call(mut s: Speaker, to: str, path: str, face: str, member: str, types: str, body: Wire) {
+    s.serial += 1
+    s.tx.push_bytes(message_of(1, s.serial, 0, to, path, face, member, types, body))
+}
+
+priv fn Speaker.answer(mut s: Speaker, m: Mail, types: str, body: Wire) {
+    // The flag says that nobody waits for the answer.
+    if (m.flags & 1) != 0 { return }
+    s.serial += 1
+    s.tx.push_bytes(message_of(2, s.serial, m.serial, m.sender, "", "", "", types, body))
+}
+
+/// Reads what arrived. What the reader wants to do with the page comes out as happenings.
+fn Speaker.receive(mut s: Speaker, mut out: Vec<Happening>) needs { std.sys.Unix, std.sys.Net } {
+    let n: u64 = 0
+    if s.fd is .Some(fd) { n = std.sys.Net.recv_upto(fd, mut s.rx, 65536) catch { _ => 0 } }
+    if n == 0 { s.stop(); return }
+    if !s.greeted {
+        // "DATA", "OK …" and their ends of line.
+        let at: u64 = 0
+        while at + 1 < s.rx.len() && !s.greeted {
+            let end = at
+            while end + 1 < s.rx.len() && !(s.rx.byte(end) == '\r' && s.rx.byte(end + 1) == '\n') { end += 1 }
+            if end + 1 >= s.rx.len() { return }
+            if s.rx.byte(at) == 'O' { s.greeted = true } else if s.rx.byte(at) != 'D' { s.stop(); return }
+            at = end + 2
+        }
+        if !s.greeted { return }
+        s.rx.consume(at)
+    }
+    while s.stage != .Off {
+        let next = take_mail(mut s.rx)
+        let .Some(m) = move next else { break }
+        s.handle(move m, mut out)
+    }
+    s.flush()
+}
+
+priv fn Speaker.handle(mut s: Speaker, move m: Mail, mut out: Vec<Happening>) needs { std.sys.Unix, std.sys.Net } {
+    match m.kind {
+        1 => s.serve(move m, mut out),
+        2 => match s.stage {
+            .Finding => if m.reply_to == 2 { s.join(m.str()) },
+            .Joining => if m.reply_to == 1 {
+                s.name = m.str()
+                let w = Wire.new()
+                w.str(s.name)
+                w.str("${PLACE}root")
+                s.call("org.a11y.atspi.Registry", "${PLACE}root", "${FACE}Socket", "Embed", "(so)", w)
+            } else if m.reply_to == 2 {
+                let bus = m.str()
+                s.desktop = move bus
+                s.desktop_path = m.str()
+                s.stage = .On
+            },
+            _ => {}
+        },
+        3 => if s.stage != .On { s.stop() },
+        0 => s.stop(),
+        _ => {}
+    }
+}
+
+// What the program is
+
+/// Which object a path names: the program, its window, or an element.
+@derive(Copy, Eq)
+priv enum Who { Program, Window, One { i: u64 }, Nobody }
+
+priv fn Speaker.who(s: Speaker, path: str) -> Who {
+    if !path.starts_with(PLACE) { return .Nobody }
+    let last = path[PLACE.len()..path.len()].clone()
+    if last == "root" { return .Program }
+    if last == "window" { return .Window }
+    for i in 0..s.voices.len() { if "${s.voices[i].key}" == last { return .One { i } } }
+    .Nobody
+}
+
+priv fn Speaker.path(s: Speaker, i: i64) -> str { if i < 0 { "${PLACE}window" } else { "$PLACE${s.voices[i.to_u64()].key}" } }
+
+priv fn Speaker.write_ref(s: Speaker, mut w: Wire, path: str) { w.pad(8); w.str(s.name); w.str(path) }
+
+/// The elements right inside one, or inside the window with -1.
+priv fn Speaker.inside(s: Speaker, parent: i64) -> Vec<u64> { [i for i in 0..s.voices.len() if s.voices[i].parent == parent] }
+
+priv fn Speaker.children(s: Speaker, who: Who) -> Vec<str> {
+    match who {
+        .Program => ["${PLACE}window"],
+        .Window => [s.path(i.to_i64()) for i in s.inside(-1)],
+        .One { i } => [s.path(c.to_i64()) for c in s.inside(i.to_i64())],
+        .Nobody => [],
+    }
+}
+
+priv fn Speaker.place_in_parent(s: Speaker, i: u64) -> i64 {
+    let n: i64 = 0
+    for k in 0..i { if s.voices[k].parent == s.voices[i].parent { n += 1 } }
+    n
+}
+
+/// The number that AT-SPI gives to each role.
+priv fn Role.number(r: Role) -> u32 {
+    match r {
+        .Dialog => 16, .Heading => 83, .Text => 29, .Alert => 101, .Button => 43, .Link => 88, .Field => 79, .Secret => 40, .Area => 61,
+        .Check => 7, .Radio => 44, .Range => 51, .Progress => 42, .Select => 11, .Image => 27, .List => 31, .Item => 32, .Table => 55,
+        .Row => 90, .Header => 57, .Cell => 56,
+    }
+}
+
+priv fn number_name(n: u32) -> str {
+    match n {
+        16 => "dialog", 83 => "heading", 29 => "label", 101 => "notification", 43 => "push button", 88 => "link", 79 => "entry", 40 => "password text", 61 => "text",
+        7 => "check box", 44 => "radio button", 51 => "slider", 42 => "progress bar", 11 => "combo box", 27 => "image", 31 => "list", 32 => "list item", 55 => "table",
+        90 => "table row", 57 => "table column header", 56 => "table cell", 23 => "frame", 75 => "application", _ => "unknown",
+    }
+}
+
+fn Role.is_typed(r: Role) -> bool { r == .Field || r == .Secret || r == .Area }
+
+priv fn Role.does_something(r: Role) -> bool { match r { .Button | .Link | .Check | .Radio | .Select => true, _ => false } }
+
+priv fn bit_if(on: bool, bit: u64) -> u64 { if on { 1u64 << bit } else { 0u64 } }
+
+/// The states of an element, one bit each.
+priv fn Voice.states(v: Voice) -> u64 {
+    let out = (1u64 << 30)
+    out |= bit_if(!v.area.is_empty(), 25)
+    out |= bit_if(!v.disabled, 8) | bit_if(!v.disabled, 24)
+    out |= bit_if(v.focusable, 11) | bit_if(v.focused, 12) | bit_if(v.checked, 4)
+    out |= bit_if(v.role == .Check || v.role == .Radio, 41) | bit_if(v.role == .Dialog, 16) | bit_if(v.role == .Select, 42)
+    if v.role.is_typed() { out |= bit_if(!v.fixed && !v.disabled, 7) | bit_if(v.fixed, 43) | (1u64 << if v.role == .Area { 17u64 } else { 26u64 }) }
+    out
+}
+
+priv fn Speaker.states(s: Speaker, who: Who) -> u64 {
+    match who {
+        .Window => (1u64 << 8) | (1u64 << 24) | (1u64 << 25) | (1u64 << 30) | (1u64 << 21) | if s.active { 2u64 } else { 0u64 },
+        .One { i } => s.voices[i].states(),
+        // An element that is gone.
+        .Nobody => 1u64 << 6,
+        .Program => 0,
+    }
+}
+
+// Answers
+
+priv fn Speaker.write_property(s: Speaker, mut w: Wire, who: Who, name: str) -> bool {
+    let v: Option<Voice> = if who is .One { i } { .Some(s.voices[i].clone()) } else { .None }
+    match name {
+        "Name" => w.named("s", if v is .Some(v) { v.name.clone() } else if who == .Nobody { "" } else { s.title.clone() }),
+        "Description" | "Locale" | "HelpText" => w.named("s", ""),
+        "AccessibleId" => w.named("s", if v is .Some(v) { "${v.key}" } else { "" }),
+        "Parent" => {
+            w.types("(so)")
+            match who {
+                .Program => { w.pad(8); w.str(s.desktop); w.str(s.desktop_path) }
+                .Window => s.write_ref(mut w, "${PLACE}root"),
+                .One { i } => s.write_ref(mut w, s.path(s.voices[i].parent)),
+                .Nobody => s.write_ref(mut w, "/org/a11y/atspi/null"),
+            }
+        }
+        "ChildCount" => { w.types("i"); w.int(s.children(who).len().to_i64()) }
+        "ToolkitName" => w.named("s", "Redraw UI"),
+        "Version" | "ToolkitVersion" => w.named("s", "1"),
+        "AtspiVersion" => w.named("s", "2.1"),
+        "Id" => { w.types("i"); w.int(s.number) }
+        "NActions" => { w.types("i"); w.int(if v is .Some(v) { if v.role.does_something() { 1 } else { 0 } } else { 0 }) }
+        "CharacterCount" => { w.types("i"); w.int(if v is .Some(v) { letters_to(v.value, v.value.len()).to_i64() } else { 0 }) }
+        "CaretOffset" => { w.types("i"); w.int(if v is .Some(v) { letters_to(v.value, v.caret).to_i64() } else { 0 }) }
+        "MinimumValue" => { w.types("d"); w.real(if v is .Some(v) { v.low } else { 0.0 }) }
+        "MaximumValue" => { w.types("d"); w.real(if v is .Some(v) { v.high } else { 0.0 }) }
+        "MinimumIncrement" => { w.types("d"); w.real(0.0) }
+        "CurrentValue" => { w.types("d"); w.real(if v is .Some(v) { std.num.parse_f64(v.value) ?? 0.0 } else { 0.0 }) }
+        "Text" => w.named("s", if v is .Some(v) { v.value.clone() } else { "" }),
+        "version" => { w.types("u"); w.count(1) }
+        _ => return false,
+    }
+    true
+}
+
+priv fn Speaker.faces(s: Speaker, who: Who) -> Vec<str> {
+    let out: Vec<str> = ["Accessible"]
+    match who {
+        .Program => out.push("Application"),
+        .Window => out.push("Component"),
+        .One { i } => {
+            let role = s.voices[i].role
+            out.push("Component")
+            if role.does_something() { out.push("Action") }
+            if role.is_typed() { out.push("Text"); out.push("EditableText") }
+            if role == .Range || role == .Progress { out.push("Value") }
+        }
+        .Nobody => {}
+    }
+    out
+}
+
+priv fn Speaker.area(s: Speaker, who: Who) -> Area {
+    match who { .One { i } => s.voices[i].area, .Window => Area { x1: s.w, y1: s.h }, _ => Area {} }
+}
+
+/// The piece of a text around character `at`: 0 for a character, 1 for a word, 2 for a sentence,
+/// 3 for a line and 4 for a paragraph. In bytes.
+fn Voice.piece(v: Voice, at: u64, kind: u64) -> (u64, u64) {
+    let text = v.value
+    let from = byte_of(text, at)
+    if kind == 0 { return (from, next_place(text, from)) }
+    if kind == 1 {
+        let start = word_left(text, next_place(text, from))
+        // Up to the next word, with the space between them.
+        return (std.num.min(start, from), std.num.max(word_right(text, from), next_place(text, from)))
+    }
+    if kind == 3 { for line in v.lines { if from >= line.0 && from <= line.1 { return (line.0, if line.1 < text.len() && text.byte(line.1) == '\n' { line.1 + 1 } else { line.1 }) } } }
+    let a = from
+    while a > 0 && text.byte(a - 1) != '\n' { a -= 1 }
+    let b = from
+    while b < text.len() && text.byte(b) != '\n' { b += 1 }
+    (a, std.num.min(b + 1, text.len()))
+}
+
+priv fn Speaker.answer_text(mut s: Speaker, m: Mail, v: Voice, part: (u64, u64)) {
+    let w = Wire.new()
+    w.str(v.value[part.0..std.num.max(part.0, part.1)].clone())
+    w.int(letters_to(v.value, part.0).to_i64())
+    w.int(letters_to(v.value, part.1).to_i64())
+    s.answer(m, "sii", w)
+}
+
+/// Answers a question of a reader.
+priv fn Speaker.serve(mut s: Speaker, move m: Mail, mut out: Vec<Happening>) {
+    let who = s.who(m.path)
+    let w = Wire.new()
+    match m.member {
+        "Get" => {
+            let _ = m.str()
+            let name = m.str()
+            if s.write_property(mut w, who, name) { s.answer(m, "v", w) } else { s.refuse(m) }
+        }
+        "GetAll" => {
+            let face = m.str()
+            let list = w.open(8)
+            let names: Vec<str> = match face.replace(FACE, "") {
+                "Accessible" => ["Name", "Description", "Parent", "ChildCount", "Locale", "AccessibleId", "HelpText"],
+                "Application" => ["ToolkitName", "Version", "ToolkitVersion", "AtspiVersion", "Id"],
+                "Text" => ["CharacterCount", "CaretOffset"],
+                "Value" => ["MinimumValue", "MaximumValue", "MinimumIncrement", "CurrentValue", "Text"],
+                "Action" => ["NActions"],
+                _ => [],
+            }
+            for name in names { w.pad(8); w.str(name); let _ = s.write_property(mut w, who, name) }
+            w.close(list)
+            s.answer(m, "a{sv}", w)
+        }
+        "Set" => {
+            let _ = m.str()
+            if m.str() == "Id" { m.at += 3; s.number = m.int() }
+            s.answer(m, "", w)
+        }
+        "Ping" => s.answer(m, "", w),
+        "GetChildAtIndex" => {
+            let i = m.int()
+            let all = s.children(who)
+            s.write_ref(mut w, if i >= 0 && i.to_u64() < all.len() { all[i.to_u64()].clone() } else { "/org/a11y/atspi/null" })
+            s.answer(m, "(so)", w)
+        }
+        "GetChildren" => {
+            let list = w.open(8)
+            for path in s.children(who) { s.write_ref(mut w, path) }
+            w.close(list)
+            s.answer(m, "a(so)", w)
+        }
+        "GetIndexInParent" => { w.int(if who is .One { i } { s.place_in_parent(i) } else if who == .Nobody { -1 } else { 0 }); s.answer(m, "i", w) }
+        "GetRelationSet" => { let list = w.open(8); w.close(list); s.answer(m, "a(ua(so))", w) }
+        "GetRole" => { w.count(s.role_of(who)); s.answer(m, "u", w) }
+        "GetRoleName" | "GetLocalizedRoleName" => { w.str(number_name(s.role_of(who))); s.answer(m, "s", w) }
+        "GetState" => {
+            let bits = s.states(who)
+            w.count(8)
+            w.count((bits & 0xffffffff).to_u32())
+            w.count((bits >> 32).to_u32())
+            s.answer(m, "au", w)
+        }
+        "GetAttributes" => {
+            if m.face != "${FACE}Accessible" {
+                if who is .One { i } { s.serve_control(move m, i, mut out) } else { s.refuse(m) }
+                return
+            }
+            let list = w.open(8)
+            if who is .One { i } { if s.voices[i].level > 0 { w.pad(8); w.str("level"); w.str("${s.voices[i].level}") } }
+            w.close(list)
+            s.answer(m, "a{ss}", w)
+        }
+        "GetApplication" => { s.write_ref(mut w, "${PLACE}root"); s.answer(m, "(so)", w) }
+        "GetInterfaces" => {
+            let list = w.open(4)
+            for face in s.faces(who) { w.str("$FACE$face") }
+            w.close(list)
+            s.answer(m, "as", w)
+        }
+        "GetLocale" => { w.str(""); s.answer(m, "s", w) }
+        "GetItems" => { let list = w.open(8); w.close(list); s.answer(m, "a((so)(so)(so)iiassusau)", w) }
+        _ => if m.face == "${FACE}Component" { s.serve_place(move m, who) } else if who is .One { i } { s.serve_control(move m, i, mut out) } else { s.refuse(m) },
+    }
+}
+
+priv fn Speaker.refuse(mut s: Speaker, m: Mail) {
+    if (m.flags & 1) != 0 { return }
+    s.serial += 1
+    let w = Wire.new()
+    w.str("Redraw UI doesn't have ${m.member}.")
+    s.tx.push_bytes(message_of(3, s.serial, m.serial, m.sender, "", "", "org.freedesktop.DBus.Error.UnknownMethod", "s", w))
+}
+
+priv fn Speaker.role_of(s: Speaker, who: Who) -> u32 { match who { .Program => 75, .Window => 23, .One { i } => s.voices[i].role.number(), .Nobody => 0 } }
+
+/// Questions about where things are. Places are from the corner of the screen with 0, and from that
+/// of the window with the rest.
+priv fn Speaker.serve_place(mut s: Speaker, move m: Mail, who: Who) {
+    let a = s.area(who)
+    let w = Wire.new()
+    match m.member {
+        "GetExtents" | "GetPosition" => {
+            let from_screen = m.count() == 0
+            if m.member == "GetExtents" { w.pad(8) }
+            w.int(a.x0 + if from_screen { s.x } else { 0 })
+            w.int(a.y0 + if from_screen { s.y } else { 0 })
+            if m.member == "GetPosition" { s.answer(m, "ii", w); return }
+            w.int(a.x1 - a.x0)
+            w.int(a.y1 - a.y0)
+            s.answer(m, "(iiii)", w)
+        }
+        "GetSize" => { w.int(a.x1 - a.x0); w.int(a.y1 - a.y0); s.answer(m, "ii", w) }
+        "Contains" | "GetAccessibleAtPoint" => {
+            let (x, y) = (m.int(), m.int())
+            if m.count() == 0 { x -= s.x; y -= s.y }
+            if m.member == "Contains" { w.flag(a.has(x, y)); s.answer(m, "b", w); return }
+            let found = "/org/a11y/atspi/null"
+            // What is inside comes later in the list.
+            for i in 0..s.voices.len() { if s.voices[i].area.has(x, y) { found = s.path(i.to_i64()) } }
+            s.write_ref(mut w, found)
+            s.answer(m, "(so)", w)
+        }
+        "GetLayer" => { w.count(if who == .Window { 7 } else { 3 }); s.answer(m, "u", w) }
+        "GetMDIZOrder" => { w.b.push_u16_le(0); s.answer(m, "n", w) }
+        "GetAlpha" => { w.real(1.0); s.answer(m, "d", w) }
+        _ => { w.flag(false); s.answer(m, "b", w) }
+    }
+}
+
+/// Questions about buttons and fields, and what the reader does with them.
+priv fn Speaker.serve_control(mut s: Speaker, move m: Mail, i: u64, mut out: Vec<Happening>) {
+    let v = s.voices[i].clone()
+    let w = Wire.new()
+    let (low, high) = (std.num.min(v.anchor, v.caret), std.num.max(v.anchor, v.caret))
+    let last = letters_to(v.value, v.value.len()).to_i64()
+    match m.member {
+        "DoAction" => { out.push(.Use { key: v.key }); w.flag(true); s.answer(m, "b", w) }
+        "GetActions" => {
+            let list = w.open(8)
+            if v.role.does_something() { w.pad(8); w.str("click"); w.str(""); w.str("") }
+            w.close(list)
+            s.answer(m, "a(sss)", w)
+        }
+        "GetName" | "GetLocalizedName" => { w.str("click"); s.answer(m, "s", w) }
+        "GetDescription" | "GetKeyBinding" => { w.str(""); s.answer(m, "s", w) }
+        "GetText" => {
+            let from = std.num.clamp(m.int(), 0, last)
+            let to = m.int()
+            if to < 0 || to > last { to = last }
+            w.str(v.value[byte_of(v.value, from.to_u64())..byte_of(v.value, std.num.max(from, to).to_u64())].clone())
+            s.answer(m, "s", w)
+        }
+        "GetStringAtOffset" | "GetTextAtOffset" | "GetTextBeforeOffset" | "GetTextAfterOffset" => {
+            let at = std.num.clamp(m.int(), 0, last).to_u64()
+            let kind = m.count().to_u64()
+            // The old way numbers them: character, word by start and end, sentence, and line.
+            if m.member != "GetStringAtOffset" { kind = [0u64, 1, 1, 2, 2, 3, 3][std.num.min(kind, 6u64)] }
+            let part = v.piece(at, kind)
+            if m.member == "GetTextBeforeOffset" { part = if part.0 == 0 { (0, 0) } else { v.piece(letters_to(v.value, part.0) - 1, kind) } }
+            if m.member == "GetTextAfterOffset" { part = if part.1 >= v.value.len() { (v.value.len(), v.value.len()) } else { v.piece(letters_to(v.value, part.1), kind) } }
+            s.answer_text(m, v, part)
+        }
+        "GetCharacterAtOffset" => {
+            let at = byte_of(v.value, std.num.clamp(m.int(), 0, last).to_u64())
+            w.count(if at < v.value.len() { first_char(v.value[at..v.value.len()]) } else { 0 })
+            s.answer(m, "i", w)
+        }
+        "GetNSelections" => { w.int(if low < high { 1 } else { 0 }); s.answer(m, "i", w) }
+        "GetSelection" => { w.int(letters_to(v.value, low).to_i64()); w.int(letters_to(v.value, high).to_i64()); s.answer(m, "ii", w) }
+        "GetAttributes" | "GetAttributeRun" => { let list = w.open(8); w.close(list); w.int(0); w.int(last); s.answer(m, "a{ss}ii", w) }
+        "GetDefaultAttributes" | "GetDefaultAttributeSet" => { let list = w.open(8); w.close(list); s.answer(m, "a{ss}", w) }
+        "GetCharacterExtents" | "GetRangeExtents" => {
+            let _ = m.int()
+            if m.member == "GetRangeExtents" { let _ = m.int() }
+            let from_screen = m.count() == 0
+            w.int(v.area.x0 + if from_screen { s.x } else { 0 })
+            w.int(v.area.y0 + if from_screen { s.y } else { 0 })
+            w.int(v.area.x1 - v.area.x0)
+            w.int(v.area.y1 - v.area.y0)
+            s.answer(m, "iiii", w)
+        }
+        "GetOffsetAtPoint" => { w.int(-1); s.answer(m, "i", w) }
+        "SetCaretOffset" | "AddSelection" | "RemoveSelection" | "SetSelection" | "ScrollSubstringTo" | "ScrollSubstringToPoint"
+            | "SetTextContents" | "InsertText" | "DeleteText" | "CutText" | "PasteText" => { w.flag(false); s.answer(m, "b", w) }
+        _ => s.refuse(m),
+    }
+}
+
+// News
+
+priv fn Speaker.signal(mut s: Speaker, path: str, kind: str, member: str, detail: str, a: i64, b: i64, value: Wire) {
+    let w = Wire.new()
+    w.str(detail)
+    w.int(a)
+    w.int(b)
+    // `value` starts with its type, and its alignment depends on where it goes.
+    let text = value.b.view_of().to_vec()
+    if text.len() == 0 { w.named("s", "") } else if text[0] == 'r' { w.types("(so)"); s.write_ref(mut w, std.sys.decode_utf8_lossy(text.view_of()[1..text.len()].to_vec())) } else { w.named("s", std.sys.decode_utf8_lossy(text.view_of()[1..text.len()].to_vec())) }
+    let list = w.open(8)
+    w.close(list)
+    s.serial += 1
+    s.tx.push_bytes(message_of(4, s.serial, 0, "", path, "${FACE}Event.$kind", member, "siiva{sv}", w))
+}
+
+/// A value of a signal: a text, or the path of an element.
+priv fn said_value(kind: u8, text: str) -> Wire {
+    let w = Wire.new()
+    w.b.push_byte(kind)
+    w.b.push_str(text)
+    w
+}
+
+priv fn Speaker.state(mut s: Speaker, path: str, name: str, on: bool) { s.signal(path, "Object", "StateChanged", name, if on { 1 } else { 0 }, 0, Wire.new()) }
+
+/// Tells what changed since the last time.
+fn Speaker.update(mut s: Speaker, move voices: Vec<Voice>, title: str) needs { std.sys.Net } {
+    if s.stage != .On { s.title = title.clone(); return }
+    let old = std.mem.replace(mut s.voices, move voices)
+    if s.title != title { s.title = title.clone(); s.signal("${PLACE}window", "Object", "PropertyChange", "accessible-name", 0, 0, said_value('s', title)) }
+    let places: std.Map<u64, u64> = std.Map.new()
+    for i in 0..old.len() { let _ = places.insert(old[i].key, i) }
+    let stays: Vec<bool> = Vec.filled(old.len(), false)
+    let fresh: Vec<u64> = []
+    for i in 0..s.voices.len() {
+        let was = places.get(s.voices[i].key) ?? old.len()
+        if was < old.len() && old[was].role == s.voices[i].role && same_parent(old, was, s.voices, i) { stays[was] = true; s.compare(old[was], i) } else { fresh.push(i) }
+    }
+    for i in 0..old.len() {
+        // What is inside something that goes, goes with it.
+        if stays[i] || (old[i].parent >= 0 && !stays[old[i].parent.to_u64()]) { continue }
+        let parent = if old[i].parent < 0 { "${PLACE}window" } else { "$PLACE${old[old[i].parent.to_u64()].key}" }
+        s.signal(parent, "Object", "ChildrenChanged", "remove", 0, 0, said_value('r', "$PLACE${old[i].key}"))
+    }
+    for i in fresh {
+        let v = s.voices[i].clone()
+        if v.parent < 0 || !fresh.contains(v.parent.to_u64()) { s.signal(s.path(v.parent), "Object", "ChildrenChanged", "add", s.place_in_parent(i), 0, said_value('r', s.path(i.to_i64()))) }
+        if v.role == .Alert { s.announce(v.name) }
+    }
+    // The window, and then what has the keyboard in it.
+    let news = s.active != s.told_active
+    if news {
+        s.told_active = s.active
+        s.signal("${PLACE}window", "Window", if s.active { "Activate" } else { "Deactivate" }, "", 0, 0, said_value('s', title))
+        s.state("${PLACE}window", "active", s.active)
+    }
+    let before: u64 = 0
+    for v in old { if v.focused { before = v.key } }
+    for i in 0..s.voices.len() {
+        if !s.voices[i].focused { continue }
+        if s.voices[i].key != before || (news && s.active) {
+            if before != 0 && s.voices[i].key != before { s.state("$PLACE$before", "focused", false) }
+            s.state(s.path(i.to_i64()), "focused", true)
+        }
+    }
+    s.flush()
+}
+
+priv fn same_parent(old: Vec<Voice>, a: u64, new: Vec<Voice>, b: u64) -> bool {
+    let (x, y) = (old[a].parent, new[b].parent)
+    if x < 0 || y < 0 { return x == y }
+    old[x.to_u64()].key == new[y.to_u64()].key
+}
+
+priv fn Speaker.announce(mut s: Speaker, text: str) { s.signal("${PLACE}window", "Object", "Announcement", "", 1, 0, said_value('s', text)) }
+
+/// The differences of an element that was there already.
+priv fn Speaker.compare(mut s: Speaker, was: Voice, i: u64) {
+    let v = s.voices[i].clone()
+    let path = s.path(i.to_i64())
+    if v.name != was.name {
+        s.signal(path, "Object", "PropertyChange", "accessible-name", 0, 0, said_value('s', v.name))
+        if v.role == .Alert { s.announce(v.name) }
+    }
+    if v.checked != was.checked { s.state(path, "checked", v.checked) }
+    if v.disabled != was.disabled { s.state(path, "enabled", !v.disabled); s.state(path, "sensitive", !v.disabled) }
+    if v.role.is_typed() {
+        if v.value != was.value {
+            // Only the part in the middle that is different.
+            let a: u64 = 0
+            while a < v.value.len() && a < was.value.len() && v.value.byte(a) == was.value.byte(a) { a += 1 }
+            while !on_char(v.value, a) || !on_char(was.value, a) { a -= 1 }
+            let z: u64 = 0
+            while z < v.value.len() - a && z < was.value.len() - a && v.value.byte(v.value.len() - 1 - z) == was.value.byte(was.value.len() - 1 - z) { z += 1 }
+            while !on_char(v.value, v.value.len() - z) || !on_char(was.value, was.value.len() - z) { z -= 1 }
+            let at = letters_to(v.value, a).to_i64()
+            let gone = was.value[a..was.value.len() - z].clone()
+            let come = v.value[a..v.value.len() - z].clone()
+            if gone.len() > 0 { s.signal(path, "Object", "TextChanged", "delete", at, letters_to(gone, gone.len()).to_i64(), said_value('s', gone)) }
+            if come.len() > 0 { s.signal(path, "Object", "TextChanged", "insert", at, letters_to(come, come.len()).to_i64(), said_value('s', come)) }
+        }
+        if v.caret != was.caret { s.signal(path, "Object", "TextCaretMoved", "", letters_to(v.value, v.caret).to_i64(), 0, Wire.new()) }
+        if (v.anchor != v.caret || was.anchor != was.caret) && (v.anchor != was.anchor || v.caret != was.caret) { s.signal(path, "Object", "TextSelectionChanged", "", 0, 0, Wire.new()) }
+    } else if v.value != was.value {
+        s.signal(path, "Object", "PropertyChange", "accessible-value", 0, 0, said_value('s', v.value))
+        if v.role == .Select { s.announce(v.value) }
+    }
+}
+
+priv fn on_char(s: str, at: u64) -> bool { at == 0 || at >= s.len() || (s.byte(at) & 0xc0) != 0x80 }
+
+priv fn first_char(s: str) -> u32 { if s.len() == 0 { 0 } else { char_from(s, 0) } }

@@ -14,6 +14,8 @@ enum Happening {
     Press { key: Key, mods: Mods }
     Text { s: str }
     Paste { s: str }
+    /// A screen reader clicks an element.
+    Use { key: u64 }
     Expose
     Leave
     Close

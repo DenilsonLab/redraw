@@ -111,6 +111,19 @@ pub fn Tester.pick_file<S: std.Json + std.Storable>(mut t: Tester<S>, path: str,
 /// Whether the program is asking for a file.
 pub fn Tester.asks_file<S>(t: Tester<S>) -> bool { t.ctl.asked.is_some() }
 
+/// What a screen reader tells of the page, one element in each line, such as `button "Save"`.
+pub fn Tester.spoken<S>(mut t: Tester<S>) -> str {
+    let _ = t.page.frame()
+    let out: Vec<str> = []
+    let deep: Vec<u64> = []
+    for v in t.page.voices() {
+        let d = if v.parent < 0 { 0 } else { deep[v.parent.to_u64()] + 1 }
+        deep.push(d)
+        out.push("${std.text.repeat("  ", d)}${v.line()}")
+    }
+    std.text.join(out, "\n")
+}
+
 /// Presses a key such as "enter", "tab", "ctrl+s" or "shift+tab".
 pub fn Tester.press<S: std.Json + std.Storable>(mut t: Tester<S>, keys: str, on: (mut S, move Event, mut Ctl) -> ()) {
     let mods = Mods {}

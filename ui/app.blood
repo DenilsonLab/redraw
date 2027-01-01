@@ -105,7 +105,7 @@ pub fn run<S: std.Json + std.Storable>(window: Window, html: str, move start: S,
     } else {
         match Screen.open(window.title, window.w, window.h) {
             .Err(why) => { complain(why); 2 }
-            .Ok(screen) => { live_on_x11(move screen, mut life, on); 0 }
+            .Ok(screen) => { live_on_x11(move screen, window.title.clone(), mut life, on); 0 }
         }
     }
 }
@@ -190,6 +190,7 @@ fn Life.happen<S: std.Json + std.Storable>(mut l: Life<S>, h: Happening, on: (mu
         .Paste(t) => l.page.paste(t),
         .Expose => l.page.whole_frame = true,
         .Leave => l.page.pointer_move(-1, -1),
+        .Use { key } => l.page.use_by_key(key),
         .Close => { l.leave_picker(); l.ctl.closing = true }
     }
     if l.below.len() == 0 { l.tell(on); return }
@@ -262,13 +263,21 @@ fn Life.copied<S: std.Json + std.Storable>(mut l: Life<S>) -> Option<str> {
     if own.is_some() { own } else { typed }
 }
 
-priv fn live_on_x11<S: std.Json + std.Storable>(move screen: Screen, mut l: Life<S>, on: (mut S, move Event, mut Ctl) -> ())
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+priv fn live_on_x11<S: std.Json + std.Storable>(move screen: Screen, move title: str, mut l: Life<S>, on: (mut S, move Event, mut Ctl) -> ())
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     l.scale(screen.scale)
+    let told = 0u64
     while l.goes_on(screen.broken, on) {
         let (areas, next) = l.before()
         for a in areas { screen.show(l.page.canvas, a) }
         screen.set_cursor(l.page.cursor())
+        // Only after something changed.
+        if screen.speaker.stage == .On && (areas.len() > 0 || l.page.revision != told || screen.speaker.active != screen.speaker.told_active) {
+            told = l.page.revision
+            screen.speaker.w = l.page.canvas.size.w
+            screen.speaker.h = l.page.canvas.size.h
+            screen.speaker.update(l.page.voices(), title)
+        }
         l.after(screen.wait(next), on)
         if std.mem.replace(mut l.page.wants_paste, false) {
             let own: Vec<Happening> = []
@@ -276,7 +285,7 @@ priv fn live_on_x11<S: std.Json + std.Storable>(move screen: Screen, mut l: Life
             for h in own { l.happen(h, on) }
         }
         if l.copied() is .Some(text) { screen.copy_text(text) }
-        if std.mem.replace(mut l.ctl.new_title, .None) is .Some(title) { screen.set_title(title) }
+        if std.mem.replace(mut l.ctl.new_title, .None) is .Some(new) { screen.set_title(new); title = move new }
         if std.mem.replace(mut l.ctl.asked, .None) is .Some(ask) { if l.below.len() == 0 { l.enter_picker(ask) } }
     }
     screen.close()
