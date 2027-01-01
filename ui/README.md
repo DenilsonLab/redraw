@@ -104,7 +104,7 @@ A list of 1000 rows, each with a check box, a text and a button, in a window of 
 
 Intel(R) Xeon(R) Processor, one thread, Blood 0.0.26, with the pixel font. Repeat it with `blood run speed.main --release`. These times don't include sending the picture to the screen.
 
-At 60 frames per second there are 16.7 ms for each. Only the areas that change are drawn and sent. With nothing to do, the program sleeps and uses no processor. The `todo` demo is a single file of 1.3 MB and used 8 MB of memory when open.
+At 60 frames per second there are 16.7 ms for each. Only the areas that change are drawn and sent. With nothing to do, the program sleeps and uses no processor. The `todo` demo is a single file of 1.5 MB on Linux and 1.3 MB on Windows, and used 8 MB of memory when open.
 
 ## How it is made
 
