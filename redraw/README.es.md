@@ -42,7 +42,7 @@ Un lienzo es un slice `[u32]` con un número por píxel, más un `Size`. La memo
    }
    ```
 
-Para mostrar el resultado en una página web, exporta una función que llame a `draw` y copia los píxeles a un canvas con `putImageData`. [`web.blood`](../examples/games/bricks/web.blood) y [`page.html`](../examples/games/bricks/page.html) son un ejemplo corto y completo.
+Para mostrar el resultado en una página web, exporta una función que llame a `draw` y copia los píxeles a un canvas con `putImageData`. [`web.blood`](../examples/games/bricks/web.blood) y [`page.html`](../examples/games/bricks/page.html) son un ejemplo corto y completo, y [Tu primer juego en Blood](GUIDE.es.md) hace uno paso a paso.
 
 ### Funciones
 

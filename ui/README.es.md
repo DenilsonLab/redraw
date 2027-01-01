@@ -40,13 +40,13 @@ En la carpeta de tu paquete:
 blood pkg add github:denilsonlab/redraw@v0.6.0 --path ui --name redraw_ui --allow-ffi --caps Fs,Net,Env,Clock,Stdio
 ```
 
-No hay que copiar nada: Blood la descarga junto con el motor, y `package.lock` guarda la versión exacta. [GUIDE.md](GUIDE.md) empieza con un programa completo.
+No hay que copiar nada: Blood la descarga junto con el motor, y `package.lock` guarda la versión exacta. [GUIDE.es.md](GUIDE.es.md) empieza con un programa completo.
 
 ## Documentación
 
-**[GUIDE.md](GUIDE.md)** es toda la API en una página (en inglés): plantilla, eventos, elementos, CSS, pruebas y errores frecuentes.
+**[GUIDE.es.md](GUIDE.es.md)** es toda la API en una página: plantilla, eventos, elementos, CSS, pruebas y errores frecuentes.
 
-**[COMPONENTS.md](COMPONENTS.md)** tiene piezas listas para copiar (en inglés): pestañas, menú, avisos, interruptor, gráfico, plegables, calendario y más.
+**[COMPONENTS.es.md](COMPONENTS.es.md)** tiene piezas listas para copiar: pestañas, menú, avisos, interruptor, gráfico, plegables, calendario y más.
 
 ![Menú, interruptores, un campo con un error, un gráfico, plegables y un calendario](../docs/ui-components.png)
 
@@ -58,7 +58,7 @@ Pega esto en tu asistente y dile después qué programa quieres:
 Set up Redraw UI from https://github.com/DenilsonLab/redraw and read its skill.
 ```
 
-El [skill](../skills/redraw/SKILL.md) contiene los pasos, la guía y los componentes. Para dejarlo instalado, usa `npx skills add DenilsonLab/redraw`, o en Claude Code `/plugin install redraw --marketplace DenilsonLab/redraw`. Con cualquier otro, dale `GUIDE.md` y `COMPONENTS.md`. Esto le ayuda a trabajar sin pantalla:
+El [skill](../skills/redraw/SKILL.es.md) contiene los pasos, la guía y los componentes. Para dejarlo instalado, usa `npx skills add DenilsonLab/redraw`, o en Claude Code `/plugin install redraw --marketplace DenilsonLab/redraw`. Con cualquier otro, dale `GUIDE.md` y `COMPONENTS.md`. Esto le ayuda a trabajar sin pantalla:
 
 - Los errores dicen la línea, la columna y qué escribir: `12:6: Unknown attribute "onclik" in <button>. Did you mean "onclick"?`
 - `Tester` hace clic y escribe en las pruebas, sin abrir una ventana.

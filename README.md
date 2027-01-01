@@ -24,6 +24,16 @@ Or paste this into your coding assistant:
 Set up Redraw UI from https://github.com/DenilsonLab/redraw and read its skill.
 ```
 
+### Guides
+
+| | |
+|---|---|
+| [Redraw UI: the whole API](ui/GUIDE.md) | Write a desktop program, from the first window to its tests |
+| [Components to copy](ui/COMPONENTS.md) | Tabs, menus, notices, switches, a chart and a calendar |
+| [redraw2d](js/README.md) | Everything it can do in JavaScript |
+| [Your first game in Blood](redraw/GUIDE.md) | From an empty folder to a game in a web page |
+| [The skill](skills/redraw/SKILL.md) | For a coding assistant: how to start each of the three, check it without a screen and fix what fails |
+
 ## How it fits together
 
 ```text
@@ -79,7 +89,7 @@ At 60 frames per second there are 16.7 ms for each. The engine is [up to 14 time
 | [`ui/`](ui/README.md) | Redraw UI. Depends only on the engine |
 | [`js/`](js/README.md) | redraw2d, with its games in `js/examples`. `js/bridge` is the Blood code it calls |
 | `examples/` | `desktop` has programs made with Redraw UI, and `games`, games made with the engine |
-| [`skills/`](skills/redraw/SKILL.md) | What a coding assistant reads to use Redraw in your project |
+| [`skills/`](skills/redraw/SKILL.md) | What a coding assistant reads to use Redraw in your project, also [in Spanish](skills/redraw/SKILL.es.md) |
 | `bench/` | `drawing` and `ui` measure the speed. `naive` is the obvious renderer that the engine is compared with |
 | `web/` | The page with the games. `build.sh` makes `bricks.html` and `storm.html` |
 | `docs/` | Pictures, and [a guide to learn Blood with this code](docs/LEARNING.md) |
