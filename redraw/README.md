@@ -15,7 +15,7 @@ A canvas is a `[u32]` slice with one number per pixel, plus a `Size`. You own th
    ```blood
    Package {
        name: "hello"
-       deps: [Dep { name: "redraw", source: .Git { url: "https://github.com/DenilsonLab/redraw.git", tag: "v0.5.0", path: "redraw" }, caps: [] }]
+       deps: [Dep { name: "redraw", source: .Git { url: "https://github.com/DenilsonLab/redraw.git", tag: "v0.6.0", path: "redraw" }, caps: [] }]
    }
    ```
 

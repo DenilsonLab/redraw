@@ -162,7 +162,8 @@ priv fn Speaker.who(s: Speaker, path: str) -> Who {
     let last = path[PLACE.len()..path.len()].clone()
     if last == "root" { return .Program }
     if last == "window" { return .Window }
-    for i in 0..s.voices.len() { if "${s.voices[i].key}" == last { return .One { i } } }
+    let key: Option<u64> = try std.num.parse_u64(last)
+    for i in 0..s.voices.len() { if key == .Some(s.voices[i].key) { return .One { i } } }
     .Nobody
 }
 

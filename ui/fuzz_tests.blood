@@ -52,6 +52,7 @@ test "random clicks, keys and sizes" {
         if t.state.items.len() < 2 { t.state.items.push(Todo { id: t.state.next, text: "new", done: false }); t.state.next += 1 }
         if t.state.log.len() > 1000 { t.state.log = "" }
         let _ = t.page.frame()
+        let _ = t.spoken()
         if round % 50 == 0 {
             // What is on the canvas is the same as drawing everything again.
             let kept = t.page.canvas.px.clone()

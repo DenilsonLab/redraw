@@ -6,11 +6,11 @@ The controls of HTML come ready: see "Elements" in [GUIDE.md](GUIDE.md). These a
 2. Fields for the state, which go in the struct.
 3. Lines for the `match e.name` of `on`, and any function they need.
 
-They use the variables of the theme, so they work in light and dark. They also say their part to screen readers: keep their `aria-label`, `aria-pressed` and `role` when you copy them. All of them run in [`examples/desktop/gallery`](../examples/desktop/gallery/main.blood), and a test checks that this page and that program say the same.
+They use the variables of the theme, so they work in light and dark. They also say their part to screen readers: keep their `aria-label`, `aria-pressed` and `role` when you copy them. All of them run in [`examples/desktop/gallery`](https://github.com/DenilsonLab/redraw/blob/main/examples/desktop/gallery/main.blood), and a test checks that this page and that program say the same.
 
 | Controls | Components |
 |---|---|
-| ![Buttons, fields, choices, sliders and a table](../docs/ui-controls.png) | ![Menu, switches, chart, folds and a calendar](../docs/ui-components.png) |
+| ![Buttons, fields, choices, sliders and a table](https://raw.githubusercontent.com/DenilsonLab/redraw/main/docs/ui-controls.png) | ![Menu, switches, chart, folds and a calendar](https://raw.githubusercontent.com/DenilsonLab/redraw/main/docs/ui-components.png) |
 
 - [Tabs](#tabs)
 - [Menu](#menu)

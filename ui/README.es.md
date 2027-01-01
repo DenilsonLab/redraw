@@ -37,7 +37,7 @@ El struct es el estado, la página lo muestra y `on` lo cambia. No hay más que 
 En la carpeta de tu paquete:
 
 ```sh
-blood pkg add github:denilsonlab/redraw@v0.5.0 --path ui --name redraw_ui --allow-ffi --caps Fs,Net,Env,Clock,Stdio
+blood pkg add github:denilsonlab/redraw@v0.6.0 --path ui --name redraw_ui --allow-ffi --caps Fs,Net,Env,Clock,Stdio
 ```
 
 No hay que copiar nada: Blood la descarga junto con el motor, y `package.lock` guarda la versión exacta. [GUIDE.md](GUIDE.md) empieza con un programa completo.
@@ -52,7 +52,13 @@ No hay que copiar nada: Blood la descarga junto con el motor, y `package.lock` g
 
 ### Con un asistente de IA
 
-Dale `GUIDE.md`, y `COMPONENTS.md` si necesita pestañas, menús o un calendario. Están escritas para eso y caben en cualquier contexto. Un asistente que abra este repositorio las encuentra por [`AGENTS.md`](../AGENTS.md). Esto le ayuda a trabajar sin pantalla:
+Pega esto en tu asistente y dile después qué programa quieres:
+
+```text
+Set up Redraw UI from https://github.com/DenilsonLab/redraw and read its skill.
+```
+
+El [skill](../skills/redraw/SKILL.md) contiene los pasos, la guía y los componentes. Para dejarlo instalado, usa `npx skills add DenilsonLab/redraw`, o en Claude Code `/plugin install redraw --marketplace DenilsonLab/redraw`. Con cualquier otro, dale `GUIDE.md` y `COMPONENTS.md`. Esto le ayuda a trabajar sin pantalla:
 
 - Los errores dicen la línea, la columna y qué escribir: `12:6: Unknown attribute "onclik" in <button>. Did you mean "onclick"?`
 - `Tester` hace clic y escribe en las pruebas, sin abrir una ventana.
@@ -63,6 +69,7 @@ Dale `GUIDE.md`, y `COMPONENTS.md` si necesita pestañas, menús o un calendario
 - HTML con condiciones, listas y campos en los dos sentidos. El texto del estado siempre es texto, nunca HTML.
 - CSS con flex, grid, tablas, variables, `:hover`, `@media`, sombras, esquinas redondas y desplazamiento.
 - Campos de texto con selección, deshacer, portapapeles y acentos. Casillas, opciones, listas, deslizadores, números y textos largos.
+- Lectores de pantalla: Orca en Linux, Narrador y NVDA en Windows, sin escribir nada especial en la mayoría de las páginas.
 - Diálogos, ayudas emergentes, atajos de teclado, y el tabulador para llegar a todo.
 - Un aspecto propio, claro y oscuro, que no necesita CSS.
 - Las fuentes del sistema, con bordes suaves, y dibujo nítido en pantallas de alta densidad.
@@ -112,18 +119,21 @@ Cada archivo hace una cosa, y solo los últimos saben de ventanas:
 | `layout.blood` | Decide dónde va cada cosa |
 | `paint.blood`, `canvas.blood` | Hacen la lista de lo que se dibuja, la comparan con la anterior y dibujan la diferencia |
 | `page.blood`, `edit.blood` | Puntero, teclado, foco y campos de texto |
+| `access.blood` | Cuenta la página a quien no la ve: elementos, nombres y estados |
 | `picker.blood` | La página para elegir un archivo en Linux. Windows tiene su propia ventana para eso |
 | `testing.blood` | `Tester` e imágenes de una página |
 | `app.blood` | El ciclo del programa |
 | `window.blood` | Lo que una ventana le cuenta a la página, igual en todos los sistemas |
 | `x11.blood`, `keys.blood` | La ventana en Linux |
+| `speak.blood`, `bus.blood` | Lectores de pantalla en Linux, por un socket |
 | `win.blood` | La ventana en Windows |
+| `win_speak.blood` | Lectores de pantalla en Windows |
 
 Otro sistema solo necesita un archivo como `win.blood`.
 
 Blood tiene un paquete oficial `ui` que dibuja con la tarjeta gráfica y necesita `wgpu-native`. Redraw UI solo necesita el procesador y lo que ya trae un escritorio Linux o Windows.
 
-En Linux el programa habla con la pantalla por un socket y no llama a ninguna función ajena. En Windows la única forma de tener una ventana es llamar al sistema, así que `win.blood` llama a `user32`, `gdi32`, `comdlg32` y `kernel32`, que están en todos los Windows. Por eso los programas escriben `allow_ffi: true` y entregan `redraw_ui.Desktop`. No hay código C.
+En Linux el programa habla con la pantalla por un socket y no llama a ninguna función ajena. En Windows la única forma de tener una ventana es llamar al sistema, así que `win.blood` llama a `user32`, `gdi32`, `comdlg32`, `kernel32`, `oleaut32` y `uiautomationcore`, que están en todos los Windows. Por eso los programas escriben `allow_ffi: true` y entregan `redraw_ui.Desktop`. No hay código C.
 
 ## Limitaciones
 
@@ -133,7 +143,7 @@ En Linux el programa habla con la pantalla por un socket y no llama a ninguna fu
 - Sin JavaScript. No es un navegador y no abre sitios web.
 - Sin animaciones, degradados, `transform` ni `calc()`. La guía tiene la lista del CSS que funciona.
 - Las fuentes deben ser TrueType (`.ttf`). Los emojis no tienen color.
-- No funciona con lectores de pantalla.
+- En Windows, los lectores de pantalla leen los títulos y las tablas como texto corriente, sin su nivel ni sus filas. En Linux lo reciben todo. Probado con Orca en Linux y, en Windows, solo con Wine y sin lector.
 - Sin texto de derecha a izquierda ni métodos de entrada para chino, japonés o coreano.
 - Las imágenes solo pueden ser PNG.
 - `overflow: hidden` corta el contenido con esquinas rectas, y `opacity` se aplica por separado a cada elemento de dentro.

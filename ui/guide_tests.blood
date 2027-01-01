@@ -108,3 +108,11 @@ priv fn quoted(text: str) -> Vec<str> {
     }
     out
 }
+
+test "the skill has the same guides. If this fails, run sh skills/update.sh" {
+    provide { std.sys.SystemFs } {
+        for name in ["GUIDE.md", "COMPONENTS.md"] {
+            assert std.sys.Fs.read_text("skills/redraw/references/$name")? == std.sys.Fs.read_text("ui/$name")?
+        }
+    }
+}

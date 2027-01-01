@@ -37,7 +37,7 @@ The struct is the state, the page shows it, and `on` changes it. There is nothin
 In the folder of your package:
 
 ```sh
-blood pkg add github:denilsonlab/redraw@v0.5.0 --path ui --name redraw_ui --allow-ffi --caps Fs,Net,Env,Clock,Stdio
+blood pkg add github:denilsonlab/redraw@v0.6.0 --path ui --name redraw_ui --allow-ffi --caps Fs,Net,Env,Clock,Stdio
 ```
 
 There is nothing to copy: Blood downloads it, with the engine, and `package.lock` keeps the exact version. [GUIDE.md](GUIDE.md) starts with a complete program.
@@ -52,7 +52,13 @@ There is nothing to copy: Blood downloads it, with the engine, and `package.lock
 
 ### With an AI assistant
 
-Give it `GUIDE.md`, and `COMPONENTS.md` if it needs tabs, menus or a calendar. Both were written for that, and are short enough for any context. An assistant that opens this repository finds them through [`AGENTS.md`](../AGENTS.md). These help it work without a screen:
+Paste this into your assistant, and then say what program you want:
+
+```text
+Set up Redraw UI from https://github.com/DenilsonLab/redraw and read its skill.
+```
+
+The [skill](../skills/redraw/SKILL.md) has the steps, the guide and the components. To keep it installed, use `npx skills add DenilsonLab/redraw`, or in Claude Code `/plugin install redraw --marketplace DenilsonLab/redraw`. With any other, give it `GUIDE.md` and `COMPONENTS.md`. These help it work without a screen:
 
 - Mistakes come with line, column and what to write instead: `12:6: Unknown attribute "onclik" in <button>. Did you mean "onclick"?`
 - `Tester` clicks and types in tests, with no window.
@@ -63,6 +69,7 @@ Give it `GUIDE.md`, and `COMPONENTS.md` if it needs tabs, menus or a calendar. B
 - HTML with conditions, lists and two-way fields. Text from the state is always text, never HTML.
 - CSS with flex, grid, tables, variables, `:hover`, `@media`, shadows, round corners and scrolling.
 - Text fields with selection, undo, clipboard and accents. Check boxes, radios, lists, sliders, number fields and text areas.
+- Screen readers: Orca on Linux, Narrator and NVDA on Windows, with nothing to write in most pages.
 - Dialogs, tooltips, keyboard shortcuts, and Tab to reach everything.
 - A default look, light and dark, that needs no CSS.
 - The fonts of the system, with smooth edges, and sharp drawing on high-density screens.
@@ -112,16 +119,19 @@ Each file does one thing, and only the last ones know about windows:
 | `layout.blood` | Decides where everything goes |
 | `paint.blood`, `canvas.blood` | Make a list of what to draw, compare it with the last one and draw the difference |
 | `page.blood`, `edit.blood` | Pointer, keyboard, focus and text fields |
+| `access.blood` | Tells the page to people who don't see it: elements, names and states |
 | `picker.blood` | The page to choose a file on Linux. Windows has its own window for that |
 | `testing.blood` | `Tester` and pictures of a page |
 | `app.blood` | The loop of the program |
 | `window.blood` | What a window tells the page, the same for every system |
 | `x11.blood`, `keys.blood` | The window on Linux |
+| `speak.blood`, `bus.blood` | Screen readers on Linux, through a socket |
 | `win.blood` | The window on Windows |
+| `win_speak.blood` | Screen readers on Windows |
 
 A new system only needs a file like `win.blood`.
 
-On Linux the program speaks with the display through a socket and calls no foreign function. On Windows the only way to a window is to call the system, so `win.blood` calls `user32`, `gdi32`, `comdlg32` and `kernel32`, which every Windows has. That is why programs write `allow_ffi: true` and provide `redraw_ui.Desktop`. There is no C code.
+On Linux the program speaks with the display through a socket and calls no foreign function. On Windows the only way to a window is to call the system, so `win.blood` calls `user32`, `gdi32`, `comdlg32`, `kernel32`, `oleaut32` and `uiautomationcore`, which every Windows has. That is why programs write `allow_ffi: true` and provide `redraw_ui.Desktop`. There is no C code.
 
 Blood has an official `ui` package that draws with the GPU and needs `wgpu-native`. Redraw UI needs only the processor and what a Linux desktop or Windows already has.
 
@@ -133,7 +143,7 @@ Blood has an official `ui` package that draws with the GPU and needs `wgpu-nativ
 - No JavaScript. This isn't a browser and it can't open web sites.
 - No animations, gradients, `transform` or `calc()`. The guide has the list of what CSS works.
 - Fonts must be TrueType (`.ttf`). Emoji have no color.
-- Not accessible to screen readers.
+- On Windows, screen readers read titles and tables as plain text, without their level or their rows. On Linux they get all of it. Tested with Orca on Linux and, on Windows, only with Wine and no reader.
 - No right-to-left text, and no input methods for Chinese, Japanese or Korean.
 - Pictures are PNG only.
 - `overflow: hidden` cuts what is inside with square corners, and `opacity` applies to each element inside separately.

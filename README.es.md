@@ -18,6 +18,12 @@ Dibuja con el procesador, sin GPU y sin otras librerías. Redraw es un motor 2D 
 
 [**Prueba los juegos en tu navegador**](https://denilsonlab.github.io/redraw/web/), en la computadora o el teléfono.
 
+O pega esto en tu asistente de programación:
+
+```text
+Set up Redraw UI from https://github.com/DenilsonLab/redraw and read its skill.
+```
+
 ## Cómo encaja todo
 
 ```text
@@ -73,6 +79,7 @@ A 60 fotogramas por segundo hay 16,7 ms para cada uno. El motor es [hasta 14 vec
 | [`ui/`](ui/README.es.md) | Redraw UI. Solo depende del motor |
 | [`js/`](js/README.es.md) | redraw2d, con sus juegos en `js/examples`. `js/bridge` es el código Blood al que llama |
 | `examples/` | `desktop` tiene programas hechos con Redraw UI, y `games`, juegos hechos con el motor |
+| [`skills/`](skills/redraw/SKILL.md) | Lo que lee un asistente de programación para usar Redraw en tu proyecto |
 | `bench/` | `drawing` y `ui` miden la velocidad. `naive` es el dibujo obvio con el que se compara el motor |
 | `web/` | La página con los juegos. `build.sh` genera `bricks.html` y `storm.html` |
 | `docs/` | Imágenes, y [una guía para aprender Blood con este código](docs/LEARNING.es.md) |
@@ -83,7 +90,7 @@ Para probar todo lo escrito en Blood, ejecuta `blood test`. Para generar además
 sh build.sh
 ```
 
-Probado con Blood 0.0.26 en Linux x86-64. Blood está en una etapa muy temprana (pre-alpha), así que versiones nuevas pueden exigir cambios en el código. Cada parte explica sus límites en su página.
+Probado con Blood 0.0.29 en Linux x86-64. Blood está en una etapa muy temprana (pre-alpha), así que versiones nuevas pueden exigir cambios en el código. Cada parte explica sus límites en su página.
 
 Si trabajas con un asistente de IA, [`AGENTS.md`](AGENTS.md) le dice dónde mirar.
 
