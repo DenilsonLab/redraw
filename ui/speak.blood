@@ -199,7 +199,7 @@ priv fn Role.number(r: Role) -> u32 {
 
 priv fn number_name(n: u32) -> str {
     match n {
-        16 => "dialog", 83 => "heading", 29 => "label", 101 => "notification", 43 => "push button", 88 => "link", 79 => "entry", 40 => "password text", 61 => "text",
+        16 => "dialog", 83 => "heading", 29 => "label", 101 => "notification", 43 => "push button", 62 => "toggle button", 88 => "link", 79 => "entry", 40 => "password text", 61 => "text",
         7 => "check box", 44 => "radio button", 51 => "slider", 42 => "progress bar", 11 => "combo box", 27 => "image", 31 => "list", 32 => "list item", 55 => "table",
         90 => "table row", 57 => "table column header", 56 => "table cell", 23 => "frame", 75 => "application", _ => "unknown",
     }
@@ -217,7 +217,7 @@ priv fn Voice.states(v: Voice) -> u64 {
     out |= bit_if(!v.area.is_empty(), 25)
     out |= bit_if(!v.disabled, 8) | bit_if(!v.disabled, 24)
     out |= bit_if(v.focusable, 11) | bit_if(v.focused, 12) | bit_if(v.checked, 4)
-    out |= bit_if(v.role == .Check || v.role == .Radio, 41) | bit_if(v.role == .Dialog, 16) | bit_if(v.role == .Select, 42)
+    out |= bit_if(v.role == .Check || v.role == .Radio || v.toggles, 41) | bit_if(v.toggles && v.checked, 20) | bit_if(v.role == .Dialog, 16) | bit_if(v.role == .Select, 42)
     if v.role.is_typed() { out |= bit_if(!v.fixed && !v.disabled, 7) | bit_if(v.fixed, 43) | (1u64 << if v.role == .Area { 17u64 } else { 26u64 }) }
     out
 }
@@ -278,6 +278,8 @@ priv fn Speaker.faces(s: Speaker, who: Who) -> Vec<str> {
             out.push("Component")
             if role.does_something() { out.push("Action") }
             if role.is_typed() { out.push("Text"); out.push("EditableText") }
+            // The option chosen.
+            if role == .Select { out.push("Text") }
             if role == .Range || role == .Progress { out.push("Value") }
         }
         .Nobody => {}
@@ -298,7 +300,9 @@ fn Voice.piece(v: Voice, at: u64, kind: u64) -> (u64, u64) {
     if kind == 1 {
         let start = word_left(text, next_place(text, from))
         // Up to the next word, with the space between them.
-        return (std.num.min(start, from), std.num.max(word_right(text, from), next_place(text, from)))
+        let end = word_end(text, from)
+        while end < text.len() && text.byte(end) == ' ' { end += 1 }
+        return (std.num.min(start, from), std.num.max(end, next_place(text, from)))
     }
     if kind == 3 { for line in v.lines { if from >= line.0 && from <= line.1 { return (line.0, if line.1 < text.len() && text.byte(line.1) == '\n' { line.1 + 1 } else { line.1 }) } } }
     let a = from
@@ -401,7 +405,7 @@ priv fn Speaker.refuse(mut s: Speaker, m: Mail) {
     s.tx.push_bytes(message_of(3, s.serial, m.serial, m.sender, "", "", "org.freedesktop.DBus.Error.UnknownMethod", "s", w))
 }
 
-priv fn Speaker.role_of(s: Speaker, who: Who) -> u32 { match who { .Program => 75, .Window => 23, .One { i } => s.voices[i].role.number(), .Nobody => 0 } }
+priv fn Speaker.role_of(s: Speaker, who: Who) -> u32 { match who { .Program => 75, .Window => 23, .One { i } => if s.voices[i].toggles { 62 } else { s.voices[i].role.number() }, .Nobody => 0 } }
 
 /// Questions about where things are. Places are from the corner of the screen with 0, and from that
 /// of the window with the rest.
@@ -581,7 +585,7 @@ priv fn Speaker.compare(mut s: Speaker, was: Voice, i: u64) {
         s.signal(path, "Object", "PropertyChange", "accessible-name", 0, 0, said_value('s', v.name))
         if v.role == .Alert { s.announce(v.name) }
     }
-    if v.checked != was.checked { s.state(path, "checked", v.checked) }
+    if v.checked != was.checked { s.state(path, if v.toggles { "pressed" } else { "checked" }, v.checked) }
     if v.disabled != was.disabled { s.state(path, "enabled", !v.disabled); s.state(path, "sensitive", !v.disabled) }
     if v.role.is_typed() {
         if v.value != was.value {
@@ -598,6 +602,8 @@ priv fn Speaker.compare(mut s: Speaker, was: Voice, i: u64) {
             if gone.len() > 0 { s.signal(path, "Object", "TextChanged", "delete", at, letters_to(gone, gone.len()).to_i64(), said_value('s', gone)) }
             if come.len() > 0 { s.signal(path, "Object", "TextChanged", "insert", at, letters_to(come, come.len()).to_i64(), said_value('s', come)) }
         }
+        // On getting the keyboard, the reader asks where the caret is.
+        if v.focused != was.focused { return }
         if v.caret != was.caret { s.signal(path, "Object", "TextCaretMoved", "", letters_to(v.value, v.caret).to_i64(), 0, Wire.new()) }
         if (v.anchor != v.caret || was.anchor != was.caret) && (v.anchor != was.anchor || v.caret != was.caret) { s.signal(path, "Object", "TextSelectionChanged", "", 0, 0, Wire.new()) }
     } else if v.value != was.value {

@@ -1,0 +1,244 @@
+/// Tells the page to the screen readers of Windows, such as Narrator and NVDA. They already know
+/// the controls of the system, so each element gets one of them: of the right kind, in its place,
+/// with no surface. It draws nothing and lets the mouse through. This only happens while a screen
+/// reader is running.
+namespace redraw_ui
+
+/// The control of the system that stands for an element.
+struct WinPart {
+    voice: Voice
+    window: u64
+    /// The control with the name, for those that take it from what comes before them.
+    label: u64 = 0
+    /// The window that contains it.
+    inside: u64
+}
+
+struct WinSpeaker {
+    on: bool = false
+    /// Said by the person with REDRAW_UI_SPEAK: 1 is always and 0 is never.
+    fixed: Option<bool> = .None
+    parts: Vec<WinPart> = []
+    /// The element that has the keyboard, as the readers know it.
+    focus: u64 = 0
+    /// What the system says texts through.
+    mouth: u64 = 0
+}
+
+/// More would use up the windows that a program can have.
+priv const MOST_PARTS: u64 = 1500
+
+/// Notices when a reader starts or stops. True if it is on.
+fn WinScreen.hears(mut s: WinScreen) -> bool needs { Desktop } {
+    let on = false
+    if s.speaker.fixed is .Some(v) { on = v } else {
+        let yes = WinRect {}
+        let _ = Desktop.setting(0x46, 0, mut yes, 0)
+        on = yes.x0 != 0
+        if !on {
+            // Narrator doesn't tell it that way.
+            let narrator = Desktop.mutex(0x100000, 0, wide("NarratorRunning").view_of())
+            if narrator != 0 { on = true; let _ = Desktop.close_handle(narrator) }
+        }
+    }
+    if s.speaker.on && !on {
+        for p in s.speaker.parts { let _ = Desktop.destroy(p.window); if p.label != 0 { let _ = Desktop.destroy(p.label) } }
+        s.speaker.parts.clear()
+        s.speaker.focus = 0
+    }
+    if on && !s.speaker.on { let _ = Desktop.library(wide("comctl32.dll").view_of()) }
+    s.speaker.on = on
+    on
+}
+
+/// The class of the control and its style, or "" if its contents say it all.
+fn win_class(v: Voice, full: bool) -> (str, u32) {
+    match v.role {
+        .Button | .Link => ("BUTTON", if v.toggles { 0x1002 } else { 0 }),
+        .Check => ("BUTTON", 2),
+        .Radio => ("BUTTON", 4),
+        .Field => ("EDIT", if v.fixed { 0x880 } else { 0x80 }),
+        .Secret => ("EDIT", 0xa0),
+        .Area => ("EDIT", if v.fixed { 0x844 } else { 0x44 }),
+        .Select => ("COMBOBOX", 3),
+        .Range => ("msctls_trackbar32", 0),
+        .Progress => ("msctls_progress32", 0),
+        .Dialog => ("#32770", 0),
+        .Table | .List | .Row => ("", 0),
+        // The sign & is a letter like the rest.
+        _ => if full { ("", 0) } else { ("STATIC", 0x80) },
+    }
+}
+
+/// Whether the name goes in another control, just before.
+priv fn Role.has_label(r: Role) -> bool { match r { .Field | .Secret | .Area | .Select | .Range | .Progress => true, _ => false } }
+
+/// The name as the control wants it: on a button, & marks a letter.
+priv fn win_name(v: Voice) -> str { match v.role { .Button | .Link | .Check | .Radio => v.name.replace("&", "&&"), _ => v.name.clone() } }
+
+priv fn WinScreen.part(s: WinScreen, class: str, style: u32, text: str, inside: u64) -> u64 needs { Desktop } {
+    let more: u32 = if class == "#32770" { 0x10000 } else { 0 }
+    let window = Desktop.control(more, wide(class).view_of(), wide(text).view_of(), 0x50000000 | style, 0, 0, 1, 1, inside, 0, Desktop.module(0), 0)
+    if window != 0 { let _ = Desktop.shape(window, Desktop.no_region(0, 0, 0, 0), 0) }
+    window
+}
+
+/// Makes the controls say what the page says now.
+fn WinScreen.speak(mut s: WinScreen, voices: Vec<Voice>) needs { Desktop } {
+    let old = std.mem.replace(mut s.speaker.parts, [])
+    let places: std.Map<u64, u64> = std.Map.new()
+    for i in 0..old.len() { let _ = places.insert(old[i].voice.key, i) }
+    let stays: Vec<bool> = Vec.filled(old.len(), false)
+    let full: Vec<bool> = Vec.filled(voices.len(), false)
+    for v in voices { if v.parent >= 0 { full[v.parent.to_u64()] = true } }
+    // The window that each element gives to what is inside it, and its corner.
+    let holds: Vec<(u64, i64, i64)> = []
+    let parts: Vec<WinPart> = []
+    let news: Vec<str> = []
+    // The last one placed inside each window.
+    let last: Vec<(u64, u64)> = []
+    for i in 0..voices.len() {
+        let v = voices[i]
+        let (inside, x0, y0) = if v.parent < 0 { (s.window, 0i64, 0i64) } else { holds[v.parent.to_u64()] }
+        let (class, style) = win_class(v, full[i])
+        let far = voices.len() > MOST_PARTS && v.area.is_empty() && !v.focused && v.role != .Dialog
+        if class.len() == 0 || far { holds.push((inside, x0, y0)); continue }
+        let at = places.get(v.key) ?? old.len()
+        let same = at < old.len() && old[at].voice.role == v.role && old[at].voice.fixed == v.fixed && old[at].inside == inside && win_class(old[at].voice, false) == win_class(v, false)
+        let p = if same { stays[at] = true; old[at].clone() } else {
+            WinPart {
+                label: if v.role.has_label() { s.part("STATIC", 0x80, v.name, inside) } else { 0 },
+                window: s.part(class, style, if v.role.has_label() { "" } else { win_name(v) }, inside),
+                inside, voice: Voice { key: v.key, role: v.role },
+            }
+        }
+        if !same { p.voice.name = v.name.clone() }
+        s.fill(p, v, same)
+        if v.role == .Alert && (!same || p.voice.name != v.name) { news.push(v.name.clone()) }
+        // The place, and the order, which is the one of reading.
+        let before: u64 = 0
+        for l in last { if l.0 == inside { before = l.1 } }
+        let (x, y) = ((v.area.x0 - x0).to_i32(), (v.area.y0 - y0).to_i32())
+        let (w, h) = (std.num.max(v.area.x1 - v.area.x0, 1i64).to_i32(), std.num.max(v.area.y1 - v.area.y0, 1i64).to_i32())
+        let moved = !same || p.voice.area != v.area || (parts.len() > 0 && at != parts.len()) || at >= old.len()
+        if moved {
+            if p.label != 0 { let _ = Desktop.place(p.label, before, x, y, 1, 1, 0x10); before = p.label }
+            let _ = Desktop.place(p.window, before, x, y, w, h, 0x10)
+        }
+        let end = last.len()
+        for k in 0..last.len() { if last[k].0 == inside { end = k } }
+        if end < last.len() { last[end] = (inside, p.window) } else { last.push((inside, p.window)) }
+        holds.push(if v.role == .Dialog { (p.window, v.area.x0, v.area.y0) } else { (inside, x0, y0) })
+        parts.push(WinPart { voice: v.clone(), ..p })
+    }
+    s.speaker.parts = move parts
+    s.follow_focus()
+    for i in 0..old.len() {
+        if stays[i] { continue }
+        let _ = Desktop.destroy(old[i].window)
+        if old[i].label != 0 { let _ = Desktop.destroy(old[i].label) }
+    }
+    for text in news { s.say(text) }
+}
+
+/// Puts in a control what changed of its element.
+priv fn WinScreen.fill(mut s: WinScreen, p: WinPart, v: Voice, same: bool) needs { Desktop } {
+    let was = p.voice
+    if v.name != was.name {
+        let _ = Desktop.title(if p.label != 0 { p.label } else { p.window }, wide(win_name(v)).view_of())
+        if p.label == 0 { Desktop.tell(0x800c, p.window, -4, 0) }
+    }
+    if v.disabled != was.disabled { let _ = Desktop.enable(p.window, if v.disabled { 0 } else { 1 }) }
+    if v.checked != was.checked { let _ = Desktop.send(p.window, 0xf1, if v.checked { 1 } else { 0 }, 0) }
+    match v.role {
+        .Field | .Secret | .Area => {
+            if v.value != was.value { let _ = Desktop.title(p.window, wide(v.value.replace("\n", "\r\n")).view_of()) }
+            if v.value != was.value || v.anchor != was.anchor || v.caret != was.caret {
+                let _ = Desktop.send(p.window, 0xb1, units_to(v.value, v.anchor), units_to(v.value, v.caret).to_i64())
+                let _ = Desktop.send(p.window, 0xb7, 0, 0)
+            }
+        }
+        .Select => if v.value != was.value || !same {
+            let _ = Desktop.send(p.window, 0x14b, 0, 0)
+            let _ = Desktop.send_text(p.window, 0x143, 0, wide(v.value).view_of())
+            let _ = Desktop.send(p.window, 0x14e, 0, 0)
+            if same { Desktop.tell(0x800e, p.window, -4, 0) }
+        },
+        .Range | .Progress => if v.value != was.value || v.low != was.low || v.high != was.high || !same {
+            let number = whole_number(std.num.parse_f64(v.value) ?? 0.0, v.low, v.high)
+            if v.role == .Range {
+                let _ = Desktop.send(p.window, 0x407, 0, whole_number(v.low, v.low, v.high))
+                let _ = Desktop.send(p.window, 0x408, 0, whole_number(v.high, v.low, v.high))
+                let _ = Desktop.send(p.window, 0x405, 1, number)
+            } else {
+                let _ = Desktop.send(p.window, 0x406, whole_number(v.low, v.low, v.high).to_u64(), whole_number(v.high, v.low, v.high))
+                let _ = Desktop.send(p.window, 0x402, number.to_u64(), 0)
+            }
+            if same { Desktop.tell(0x800e, p.window, -4, 0) }
+        },
+        _ => {}
+    }
+}
+
+/// These controls only know whole numbers. A short range, such as 0 to 1, goes in percents.
+fn whole_number(v: f64, low: f64, high: f64) -> i64 {
+    let n = if high - low <= 2.0 && high > low { (v - low) / (high - low) * 100.0 } else { v }
+    std.f64.round(std.num.clamp(n, 0.0f64, 1000000000.0f64)).to_i64()
+}
+
+/// A place of a text as Windows counts it: halves of UTF-16, and two for each end of line.
+fn units_to(s: str, at: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..std.num.min(at, s.len()) {
+        let c = s.byte(i)
+        if (c & 0xc0) != 0x80 { n += if c >= 0xf0 || c == '\n' { 2 } else { 1 } }
+    }
+    n
+}
+
+/// Gives the keyboard to the control of the focused element.
+fn WinScreen.follow_focus(mut s: WinScreen) needs { Desktop } {
+    let target = s.window
+    let key: u64 = 0
+    for p in s.speaker.parts { if p.voice.focused { target = p.window; key = p.voice.key } }
+    s.speaker.focus = key
+    let now = Desktop.focus()
+    // Without the keyboard there is nothing to give.
+    if now != 0 && now != target { let _ = Desktop.set_focus(target) }
+}
+
+/// The reader may have moved the keyboard by itself.
+fn WinScreen.hear_focus(mut s: WinScreen, mut out: Vec<Happening>) needs { Desktop } {
+    if !s.speaker.on { return }
+    let now = Desktop.focus()
+    if now == 0 { return }
+    for p in s.speaker.parts {
+        if p.window == now {
+            if p.voice.key != s.speaker.focus { s.speaker.focus = p.voice.key; out.push(.Focus { key: p.voice.key }) }
+            return
+        }
+    }
+    // The system gives it to the window when it comes back to the front.
+    s.follow_focus()
+}
+
+/// Says a text that appears, such as a notice.
+priv fn WinScreen.say(mut s: WinScreen, text: str) needs { Desktop } {
+    if s.speaker.mouth == 0 {
+        let mouth: u64 = 0
+        let _ = Desktop.mouth(s.window, mut mouth)
+        if mouth == 0 { return }
+        s.speaker.mouth = mouth
+    }
+    let words = Desktop.words(wide(text).view_of())
+    let kind = Desktop.words(wide("redraw").view_of())
+    let _ = Desktop.say(s.speaker.mouth, 4, 2, words, kind)
+    Desktop.free_words(words)
+    Desktop.free_words(kind)
+}
+
+/// The element whose control is this window, or 0.
+fn WinSpeaker.key_of(s: WinSpeaker, window: u64) -> u64 {
+    for p in s.parts { if p.window == window { return p.voice.key } }
+    0
+}

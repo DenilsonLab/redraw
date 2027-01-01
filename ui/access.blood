@@ -20,6 +20,8 @@ struct Voice {
     /// Of a heading.
     level: u8 = 0
     checked: bool = false
+    /// A button that stays pressed, such as a tab.
+    toggles: bool = false
     disabled: bool = false
     fixed: bool = false
     focusable: bool = false
@@ -48,7 +50,7 @@ fn Voice.line(v: Voice) -> str {
     if v.level > 0 { out.push(" ${v.level}") }
     if v.name.len() > 0 { out.push(" \"${v.name}\"") }
     if v.value.len() > 0 { out.push(" = \"${v.value}\"") }
-    if v.checked { out.push(", checked") }
+    if v.toggles { out.push(if v.checked { ", pressed" } else { ", not pressed" }) } else if v.checked { out.push(", checked") }
     if v.disabled { out.push(", disabled") }
     if v.focused { out.push(", focused") }
     out
@@ -143,7 +145,33 @@ priv fn Page.add(p: Page, mut t: Teller, n: u32, role: Role, move name: str, par
 
 priv fn Page.tell_inside(p: Page, mut t: Teller, n: u32, parent: i64) {
     let c = p.doc.dom.node(n).first
-    while c != NONE { p.tell(mut t, c, parent); c = p.doc.dom.node(c).next }
+    // Words in a row are one text, also if some are bold.
+    let words = ""
+    let first = NONE
+    while c != NONE {
+        let plain = p.is_words(c)
+        if plain {
+            if first == NONE { first = c }
+            words.push(p.said(c))
+        }
+        let next = p.doc.dom.node(c).next
+        if !plain || next == NONE {
+            let text = squeeze(words)
+            words = ""
+            // The stop after a link says nothing.
+            if text.len() > 1 || (text.len() == 1 && !".,;:()".contains(text)) { t.out.push(Voice { key: p.doc.dom.node(first).key, role: .Text, name: move text, parent, area: t.areas[n.to_u64()] }) }
+            first = NONE
+        }
+        if !plain { p.tell(mut t, c, parent) }
+        c = next
+    }
+}
+
+/// Whether a node is only part of a line of text.
+priv fn Page.is_words(p: Page, n: u32) -> bool {
+    let node = p.doc.dom.node(n)
+    if node.el == .Text || p.is_mute(n) || node.el == .Break { return true }
+    p.doc.is_inline(n) && !p.doc.is_atom(n) && node.el == .Other && !p.doc.dom.takes_focus(n) && p.doc.dom.attr(n, "onclick").is_none() && p.doc.dom.attr(n, "role").is_none() && !p.has_parts(n)
 }
 
 priv fn Page.tell(p: Page, mut t: Teller, n: u32, parent: i64) {
@@ -203,7 +231,8 @@ priv fn Page.tell(p: Page, mut t: Teller, n: u32, parent: i64) {
             let name = squeeze(p.said(n))
             // A sign such as × says less than the tip.
             if label.is_none() && (name.len() == 0 || !has_letters(name)) { if p.doc.dom.attr(n, "title") is .Some(tip) { name = squeeze(tip) } }
-            let _ = p.add(mut t, n, if node.tag == "a" { .Link } else { .Button }, move name, parent)
+            let me = p.add(mut t, n, if node.tag == "a" { .Link } else { .Button }, move name, parent).to_u64()
+            if p.doc.dom.attr(n, "aria-pressed") is .Some(pressed) { t.out[me].toggles = true; t.out[me].checked = pressed != "false" }
             return
         }
     }

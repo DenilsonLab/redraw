@@ -16,6 +16,8 @@ enum Happening {
     Paste { s: str }
     /// A screen reader clicks an element.
     Use { key: u64 }
+    /// Or gives it the keyboard.
+    Focus { key: u64 }
     Expose
     Leave
     Close

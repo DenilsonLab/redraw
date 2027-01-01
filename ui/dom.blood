@@ -201,6 +201,7 @@ fn Builder.add_one(mut b: Builder, t: Template, data: Data, at: u32, parent: u32
     for a in tag.attrs {
         if a.cond is .Some(c) && !b.holds(tag, data, c) {
             if a.name == "open" { n.hidden = true }
+            if a.name == "aria-pressed" { n.attrs.push(("aria-pressed", "false")) }
             continue
         }
         if a.name == "bind" {
@@ -223,6 +224,10 @@ fn Builder.add_one(mut b: Builder, t: Template, data: Data, at: u32, parent: u32
             "hidden" => n.hidden = on,
             "open" => if !on { n.hidden = true },
             "type" => { kind = value.clone(); n.attrs.push(("type", move value)) }
+            "role" => {
+                if value != "alert" { b.out.problems.push(Problem { line: tag.line, col: tag.col, message: "Unknown role \"$value\". The only one is alert: elements such as <button> and <h1> already say what they are." }) }
+                n.attrs.push(("role", move value))
+            }
             _ => n.attrs.push((a.name.clone(), move value)),
         }
     }

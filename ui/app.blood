@@ -191,6 +191,7 @@ fn Life.happen<S: std.Json + std.Storable>(mut l: Life<S>, h: Happening, on: (mu
         .Expose => l.page.whole_frame = true,
         .Leave => l.page.pointer_move(-1, -1),
         .Use { key } => l.page.use_by_key(key),
+        .Focus { key } => l.page.focus_by_key(key),
         .Close => { l.leave_picker(); l.ctl.closing = true }
     }
     if l.below.len() == 0 { l.tell(on); return }
@@ -292,14 +293,21 @@ priv fn live_on_x11<S: std.Json + std.Storable>(move screen: Screen, move title:
 }
 
 priv fn live_on_windows<S: std.Json + std.Storable>(move screen: WinScreen, mut l: Life<S>, on: (mut S, move Event, mut Ctl) -> ())
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, Desktop } {
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, Desktop } {
     l.scale(screen.scale)
     let hidden = true
+    let told: u64 = 0
+    if std.sys.Env.var("REDRAW_UI_SPEAK") is .Some(v) { screen.speaker.fixed = .Some(v == "1") }
     while l.goes_on(!screen.is_there(), on) {
         let (areas, next) = l.before()
         for a in areas { screen.show(l.page.canvas, a) }
         if hidden { hidden = false; screen.appear(); screen.show(l.page.canvas, l.page.canvas.all()) }
         screen.set_cursor(l.page.cursor())
+        let was = screen.speaker.on
+        if screen.hears() && (!was || areas.len() > 0 || l.page.revision != told) {
+            told = l.page.revision
+            screen.speak(l.page.voices())
+        }
         l.after(screen.wait(next), on)
         if std.mem.replace(mut l.page.wants_paste, false) {
             let own: Vec<Happening> = []

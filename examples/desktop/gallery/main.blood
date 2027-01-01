@@ -111,8 +111,8 @@ const PAGE: str = r#"
 
 <body class:dark="dark">
 <div class="tabs">
-  <button class="plain tab" class:on="tab == 'controls'" onclick="tab(controls)">Controls</button>
-  <button class="plain tab" class:on="tab == 'components'" onclick="tab(components)">Components</button>
+  <button class="plain tab" class:on="tab == 'controls'" aria-pressed="{tab == 'controls'}" onclick="tab(controls)">Controls</button>
+  <button class="plain tab" class:on="tab == 'components'" aria-pressed="{tab == 'components'}" onclick="tab(components)">Components</button>
 </div>
 
 <div class="page" id="controls" if="tab == 'controls'">
@@ -135,11 +135,11 @@ const PAGE: str = r#"
   <div class="box">
     <h2>Fields</h2>
     <input bind="name" placeholder="Name">
-    <input type="password" bind="password">
-    <input type="number" bind="age" min="0" max="120">
-    <textarea bind="notes" rows="3"></textarea>
-    <select bind="fruit"><option each="f in fruits" value="{f}">{f}</option></select>
-    <input value="Disabled" disabled>
+    <input type="password" aria-label="Password" bind="password">
+    <input type="number" aria-label="Age" bind="age" min="0" max="120">
+    <textarea aria-label="Notes" bind="notes" rows="3"></textarea>
+    <select aria-label="Fruit" bind="fruit"><option each="f in fruits" value="{f}">{f}</option></select>
+    <input aria-label="Disabled field" value="Disabled" disabled>
   </div>
   <div class="box">
     <h2>Choices</h2>
@@ -150,8 +150,8 @@ const PAGE: str = r#"
       <label><input type="radio" value="l" bind="size"> Large</label>
     </div>
     <h2>Amounts</h2>
-    <input type="range" min="0" max="100" bind="level">
-    <progress value="{level}" max="100"></progress>
+    <input type="range" aria-label="Level" min="0" max="100" bind="level">
+    <progress aria-label="Level" value="{level}" max="100"></progress>
     <h2>Table</h2>
     <table>
       <tr><th>Name</th><th>Amount</th></tr>
@@ -189,14 +189,14 @@ const PAGE: str = r#"
     </div>
     <h2>Amount</h2>
     <div class="line">
-      <button onclick="add(-1)" disabled="{count == 0}">-</button><b>{count}</b><button onclick="add(1)">+</button>
+      <button onclick="add(-1)" aria-label="One less" disabled="{count == 0}">-</button><b>{count}</b><button onclick="add(1)" aria-label="One more">+</button>
     </div>
   </div>
 
   <div class="box">
     <h2>Switches</h2>
     <div class="switch">
-      <button class="track" class:on="wifi" onclick="wifi" title="Wi-Fi"><span></span></button>
+      <button class="track" class:on="wifi" aria-pressed="{wifi}" aria-label="Wi-Fi" onclick="wifi"><span></span></button>
       <span>Wi-Fi</span>
     </div>
     <div class="switch">
@@ -205,15 +205,15 @@ const PAGE: str = r#"
     </div>
     <h2>One of a few</h2>
     <div class="choice">
-      <button class="plain" class:on="view == 'day'" onclick="view(day)">Day</button>
-      <button class="plain" class:on="view == 'week'" onclick="view(week)">Week</button>
-      <button class="plain" class:on="view == 'year'" onclick="view(year)">Year</button>
+      <button class="plain" class:on="view == 'day'" aria-pressed="{view == 'day'}" onclick="view(day)">Day</button>
+      <button class="plain" class:on="view == 'week'" aria-pressed="{view == 'week'}" onclick="view(week)">Week</button>
+      <button class="plain" class:on="view == 'year'" aria-pressed="{view == 'year'}" onclick="view(year)">Year</button>
     </div>
     <h2>Field with a mistake</h2>
     <form class="field" onsubmit="send">
       <label for="mail">Mail</label>
       <input id="mail" bind="mail" class:wrong="mail_error">
-      <small if="mail_error">{mail_error}</small>
+      <small role="alert" if="mail_error">{mail_error}</small>
       <button type="submit">Send</button>
     </form>
     <h2>Chart</h2>
@@ -226,7 +226,7 @@ const PAGE: str = r#"
     <h2>Folds</h2>
     <div>
       <div class="fold" each="q in questions" key="q.id">
-        <button class="plain" onclick="fold({q.id})"><span>{q.title}</span><span if="q.open">-</span><span if="!q.open">+</span></button>
+        <button class="plain" aria-pressed="{q.open}" aria-label="{q.title}" onclick="fold({q.id})"><span>{q.title}</span><span if="q.open">-</span><span if="!q.open">+</span></button>
         <p if="q.open">{q.text}</p>
       </div>
     </div>
@@ -242,19 +242,19 @@ const PAGE: str = r#"
       <div class="away" if="picking" onclick="pick" shortcut="escape"></div>
       <div class="month" if="picking">
         <header>
-          <button class="plain" onclick="month(-1)">&lt;</button><b>{month_name} {year}</b><button class="plain" onclick="month(1)">&gt;</button>
+          <button class="plain" aria-label="Month before" onclick="month(-1)">&lt;</button><b>{month_name} {year}</b><button class="plain" aria-label="Next month" onclick="month(1)">&gt;</button>
         </header>
         <div class="grid">
           <small>Mo</small><small>Tu</small><small>We</small><small>Th</small><small>Fr</small><small>Sa</small><small>Su</small>
           <span each="b in blanks"></span>
-          <button class="plain" each="d in days" class:on="d.on" onclick="day({d.n})">{d.n}</button>
+          <button class="plain" each="d in days" class:on="d.on" aria-pressed="{d.on}" onclick="day({d.n})">{d.n}</button>
         </div>
       </div>
     </div>
   </div>
 </div>
 
-<div class="notice" if="notice">{notice}</div>
+<div class="notice" role="alert" if="notice">{notice}</div>
 </body>
 "#
 

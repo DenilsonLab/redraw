@@ -46,7 +46,7 @@ const PAGE: str = r#"
 </form>
 <div class="item" each="i in items" key="i.id">
   <span>{i.text}</span>
-  <button class="plain" onclick="remove({i.id})">Remove</button>
+  <button class="plain" aria-label="Remove {i.text}" onclick="remove({i.id})">Remove</button>
 </div>
 <p if="!items.length">Nothing yet.</p>
 "#
@@ -158,7 +158,7 @@ Events that come on their own: `"input"` after a `bind` changes the state (`arg`
 | `bind="path"` | Tie a control to a field of the state, both ways |
 | `class:name="condition"` | Add a class while the condition holds |
 
-Conditions: `done`, `!done`, `n > 0`, `tab == 'home'`, `a == b`, joined with only `&&` or only `||`. No parentheses. Empty texts and lists, 0, `false` and null are false. Attributes that are on or off take a condition in braces: `disabled="{n == 0}"`. They are `checked selected disabled hidden open readonly autofocus`.
+Conditions: `done`, `!done`, `n > 0`, `tab == 'home'`, `a == b`, joined with only `&&` or only `||`. No parentheses. Empty texts and lists, 0, `false` and null are false. Attributes that are on or off take a condition in braces: `disabled="{n == 0}"`. They are `checked selected disabled hidden open readonly autofocus aria-pressed`.
 
 A condition compares fields of the state: `if="false"` looks for a field called `false`.
 
@@ -200,6 +200,18 @@ Notes:
 - `<img src="logo.png" alt="Logo">` reads PNG files, relative to where the program runs.
 - `title="…"` is a tooltip. `tabindex="0"` lets any element take the focus.
 - Every tag must be closed, except `br hr img input`.
+
+### Screen readers
+
+Programs work with the screen readers of Linux (Orca) and Windows (Narrator, NVDA) with nothing to do, because HTML says what each thing is: use `<button>` and not a `<div>` with `onclick`, `<h1>` to `<h6>` for titles, `<table>` for tables and `<label>` for each field. Three attributes say what HTML can't:
+
+| Write | To |
+|---|---|
+| `aria-label="Close"` | Name an element with no text, or with a sign such as × or an icon. In a list, say of what: `aria-label="Delete {i.text}"`. Without it, `placeholder` names a field and `title` a button |
+| `aria-pressed="{tab == 'home'}"` | Say whether a button is on, for tabs and switches |
+| `role="alert"` | Read a text aloud when it appears or changes: a notice, or a mistake in a field |
+
+`t.spoken()` gives in a test what is read, one element in each line, such as `button "Save"`.
 
 ## CSS
 
@@ -245,7 +257,7 @@ A sticky element stays in view while what contains it scrolls. To keep the heade
 
 Not supported: `calc()`, gradients, background images, `float`, `transform`, transitions and animations.
 
-Attributes: `id class style title hidden tabindex`, `for name value type placeholder maxlength readonly disabled checked selected autofocus min max step rows cols`, `src alt width height`, `colspan`, `open`, and those of Template and Events. `title` shows a tip.
+Attributes: `id class style title hidden tabindex`, `for name value type placeholder maxlength readonly disabled checked selected autofocus min max step rows cols`, `src alt width height`, `colspan`, `open`, `aria-label aria-pressed role`, and those of Template and Events. `title` shows a tip.
 
 ### The default look
 
@@ -310,12 +322,13 @@ A form in two columns:
 | `t.send("tick", on)` | Sends an event by name |
 | `t.pick_file("/a/b.txt", on)` | Answers `c.open_file` or `c.save_file` as if a person chose that path. `t.asks_file()` tells if the program is asking |
 | `t.text("h1")`, `t.value("#name")` | What an element shows, or what a control holds |
+| `t.spoken()` | What a screen reader tells of the page |
 | `t.count(".row")`, `t.is_visible("dialog")` | How many match, and whether it can be seen |
 | `t.state`, `t.ctl` | The state, and what was asked of the window |
 
 The same program runs on Linux and on Windows. `allow_ffi: true` in the package and `redraw_ui.Desktop` in `main` are always needed: on Windows they let the library call the system, on Linux they do nothing. On Windows, page mistakes go to the console, or to a message box if there is none. For a program with its own icon there, add `windows: Windows { icon: "app.ico" }` to its package.
 
-To see a page without a screen, run the program with `REDRAW_UI_SHOT=page.png`: it writes a picture and exits. `REDRAW_UI_SCALE=2` doubles the size.
+To see a page without a screen, run the program with `REDRAW_UI_SHOT=page.png`: it writes a picture and exits. `REDRAW_UI_SCALE=2` doubles the size. `REDRAW_UI_SPEAK=0` turns screen readers off, and `1` is as if one was always running, on Windows.
 
 ## Mistakes and their messages
 

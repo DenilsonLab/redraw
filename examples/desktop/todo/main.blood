@@ -44,15 +44,15 @@ const PAGE: str = r#"
 <div class="list">
   <div class="task" each="t in shown" key="t.id">
     <label><input type="checkbox" checked="{t.done}" onchange="toggle({t.id})"><span class:done="t.done">{t.text}</span></label>
-    <button class="plain" title="Delete this task" onclick="remove({t.id})">Delete</button>
+    <button class="plain" title="Delete this task" aria-label="Delete {t.text}" onclick="remove({t.id})">Delete</button>
   </div>
   <p class="empty" if="!shown.length">Nothing here. Write a task above and press Enter.</p>
 </div>
 
 <footer>
-  <button class="plain" class:on="show == 'all'" onclick="show(all)">All</button>
-  <button class="plain" class:on="show == 'open'" onclick="show(open)">Open</button>
-  <button class="plain" class:on="show == 'done'" onclick="show(done)">Done</button>
+  <button class="plain" class:on="show == 'all'" aria-pressed="{show == 'all'}" onclick="show(all)">All</button>
+  <button class="plain" class:on="show == 'open'" aria-pressed="{show == 'open'}" onclick="show(open)">Open</button>
+  <button class="plain" class:on="show == 'done'" aria-pressed="{show == 'done'}" onclick="show(done)">Done</button>
 </footer>
 "#
 
