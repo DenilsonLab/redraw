@@ -42,7 +42,7 @@ A canvas is a `[u32]` slice with one number per pixel, plus a `Size`. You own th
    }
    ```
 
-To show the result in a web page, export a function that calls `draw` and copy the pixels to a canvas with `putImageData`. [`web.blood`](../examples/games/bricks/web.blood) and [`page.html`](../examples/games/bricks/page.html) are a short, complete example.
+To show the result in a web page, export a function that calls `draw` and copy the pixels to a canvas with `putImageData`. [`web.blood`](../examples/games/bricks/web.blood) and [`page.html`](../examples/games/bricks/page.html) are a short, complete example, and [Your first game in Blood](GUIDE.md) builds one step by step.
 
 ### Functions
 

@@ -1,5 +1,7 @@
 # Components to copy
 
+**English** · [Español](https://github.com/DenilsonLab/redraw/blob/main/ui/COMPONENTS.es.md)
+
 The controls of HTML come ready: see "Elements" in [GUIDE.md](GUIDE.md). For a table with search and a form to add and edit, copy from [`inventory`](https://github.com/DenilsonLab/redraw/blob/main/examples/desktop/inventory/main.blood), a whole program. These are the pieces that people build. Each has three parts:
 
 1. The HTML and its CSS, for the page.

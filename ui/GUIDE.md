@@ -1,5 +1,7 @@
 # Redraw UI: the whole API
 
+**English** · [Español](https://github.com/DenilsonLab/redraw/blob/main/ui/GUIDE.es.md)
+
 Everything needed to write a program, in one page. Tabs, menus, notices, switches, charts and a calendar are in [COMPONENTS.md](COMPONENTS.md), ready to copy. It is meant to be read by people and pasted into the context of an AI assistant.
 
 Redraw UI opens desktop windows from Blood. HTML gives the structure, CSS the look, and a Blood struct the state. There is no JavaScript: elements send named events to one Blood function.

@@ -9,8 +9,8 @@ priv fn opened(ask: Ask) -> Tester<Picker> needs { std.sys.Fs, std.test.Asserts 
 test "a file is found by part of its name" {
     provide { std.sys.SystemFs } {
         let t = opened(Ask { save: false, event: "e", kinds: endings("md") })
-        assert t.problems() == "" && t.count(".place") == 4 && t.text(".muted") == "Files: md"
-        t.type_in("#typed", "guide", pick_on)
+        assert t.problems() == "" && t.count(".place") == 6 && t.text(".muted") == "Files: md"
+        t.type_in("#typed", "guide.m", pick_on)
         assert t.count(".place") == 1
         t.press("enter", pick_on)
         assert t.state.over && t.state.path.ends_with("/ui/GUIDE.md")

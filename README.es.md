@@ -24,6 +24,16 @@ O pega esto en tu asistente de programación:
 Set up Redraw UI from https://github.com/DenilsonLab/redraw and read its skill.
 ```
 
+### Guías
+
+| | |
+|---|---|
+| [Redraw UI: toda la API](ui/GUIDE.es.md) | Escribe un programa de escritorio, desde la primera ventana hasta sus pruebas |
+| [Componentes para copiar](ui/COMPONENTS.es.md) | Pestañas, menús, avisos, interruptores, un gráfico y un calendario |
+| [redraw2d](js/README.es.md) | Todo lo que puede hacer en JavaScript |
+| [Tu primer juego en Blood](redraw/GUIDE.es.md) | De una carpeta vacía a un juego en una página web |
+| [El skill](skills/redraw/SKILL.es.md) | Para un asistente de programación: cómo empezar con cada una de las tres, comprobarlo sin pantalla y arreglar lo que falla |
+
 ## Cómo encaja todo
 
 ```text
@@ -79,7 +89,7 @@ A 60 fotogramas por segundo hay 16,7 ms para cada uno. El motor es [hasta 14 vec
 | [`ui/`](ui/README.es.md) | Redraw UI. Solo depende del motor |
 | [`js/`](js/README.es.md) | redraw2d, con sus juegos en `js/examples`. `js/bridge` es el código Blood al que llama |
 | `examples/` | `desktop` tiene programas hechos con Redraw UI, y `games`, juegos hechos con el motor |
-| [`skills/`](skills/redraw/SKILL.md) | Lo que lee un asistente de programación para usar Redraw en tu proyecto |
+| [`skills/`](skills/redraw/SKILL.md) | Lo que lee un asistente de programación para usar Redraw en tu proyecto, también [en español](skills/redraw/SKILL.es.md) |
 | `bench/` | `drawing` y `ui` miden la velocidad. `naive` es el dibujo obvio con el que se compara el motor |
 | `web/` | La página con los juegos. `build.sh` genera `bricks.html` y `storm.html` |
 | `docs/` | Imágenes, y [una guía para aprender Blood con este código](docs/LEARNING.es.md) |
